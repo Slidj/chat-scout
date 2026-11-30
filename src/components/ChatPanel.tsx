@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { 
   ArrowUp, Sparkles, X, ChevronDown, Plus, Mic, MicOff, ArrowLeft, ArrowDown,
   Camera, Image as ImageIcon, FileText, FolderPlus, Globe, Paperclip, Clock,
-  Check, Square, History, Trash2, MessageSquare, Mail, Bot, Film
+  Square, History, Trash2, MessageSquare, Mail, Bot, Film
 } from 'lucide-react';
 import {
   Message,
@@ -13,7 +13,8 @@ import {
 } from '../lib/api';
 import { Agent, ModelMediaType } from '../types';
 import { ChatMessage } from './ChatMessage';
-import { getTierClasses, getTierTextColor, resolveColorToHex } from '../lib/utils';
+import { ChatModelSelectorSheet } from './ChatModelSelectorSheet';
+import { resolveColorToHex } from '../lib/utils';
 import { cleanupExpiredMediaCache } from '../lib/mediaCache';
 import { 
   logQueryEvent, getOrInitClientId, 
@@ -134,7 +135,6 @@ export function ChatPanel({
 
   const mainScrollRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -218,16 +218,6 @@ export function ChatPanel({
     }
     return date.toLocaleDateString('uk-UA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   };
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   const scrollToBottom = (smooth = true) => {
     messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
@@ -1330,7 +1320,7 @@ export function ChatPanel({
                   : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
               }`}
             >
-              <div className={`min-h-0 ${isDropdownOpen ? 'overflow-visible' : 'overflow-hidden'}`}>
+              <div className="min-h-0 overflow-hidden">
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <div className="flex items-center gap-2 min-w-0">
                     {/* Expanded '+' Action Sheet Trigger */}
@@ -1346,14 +1336,14 @@ export function ChatPanel({
                       <Plus size={19} />
                     </button>
 
-                    {/* Model Selector Pill (only shown in direct model chats; agents use their built-in model) */}
+                    {/* Model Selector Pill (opens mobile-first bottom sheet; agents use their built-in model) */}
                     {!activeAgent && (
-                      <div className="relative min-w-0" ref={dropdownRef}>
+                      <div className="relative min-w-0">
                         <button
                           type="button"
                           tabIndex={isComposerExpanded ? 0 : -1}
                           onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                          onClick={() => setIsDropdownOpen(true)}
                           className="h-10 bg-[#2E2C29] hover:bg-[#3A3733] border border-[#3E3B35] text-[#EDE9DF] rounded-full px-3.5 text-[13px] font-medium flex items-center gap-1.5 transition-colors max-w-full"
                         >
                           {activeModelObj?.providerLogoUrl ? (
@@ -1374,70 +1364,6 @@ export function ChatPanel({
                             }`}
                           />
                         </button>
-
-                        {/* Model Dropdown Menu */}
-                        {isDropdownOpen && (
-                          <div className="absolute bottom-full left-0 mb-2 w-72 max-h-72 overflow-y-auto bg-[#252421] border border-[#3A3834] rounded-2xl shadow-2xl p-1.5 flex flex-col gap-1 z-50 animate-in fade-in zoom-in-95 duration-150">
-                            <div className="px-3 py-1.5 text-[11px] font-semibold text-[#8A8780] uppercase tracking-wider">
-                              Доступні моделі
-                            </div>
-                            {apiModels.map(m => {
-                              const mMediaType = inferModelMediaType(m.id, m.modelType, m.supportedEndpoints);
-                              return (
-                                <div
-                                  key={m.id}
-                                  onMouseDown={(e) => e.preventDefault()}
-                                  onClick={() => {
-                                    onChangeModel(m.id);
-                                    setIsDropdownOpen(false);
-                                  }}
-                                  className={`flex items-center justify-between px-3 py-2 rounded-xl cursor-pointer text-xs transition-colors ${
-                                    m.id === selectedModel
-                                      ? 'bg-[#33312D] text-white'
-                                      : 'hover:bg-[#2C2A26] text-[#EDE9DF]'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0 pr-2">
-                                    {m.providerLogoUrl ? (
-                                      <div
-                                        style={{ backgroundColor: resolveColorToHex(m.providerColor) }}
-                                        className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 overflow-hidden shadow-2xs"
-                                      >
-                                        <img src={m.providerLogoUrl} alt="" className="w-full h-full object-contain p-0.5" />
-                                      </div>
-                                    ) : (
-                                      <span
-                                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/10"
-                                        style={{ backgroundColor: resolveColorToHex(m.providerColor) }}
-                                      />
-                                    )}
-                                    <span className={`font-medium truncate ${getTierTextColor(m.tier)}`}>{m.name}</span>
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {mMediaType === 'image' && (
-                                      <span className="inline-flex items-center gap-0.5 text-[9.5px] font-medium text-violet-300 bg-violet-950/60 px-1.5 py-0.5 rounded border border-violet-800/40">
-                                        <ImageIcon size={9} />
-                                        Фото
-                                      </span>
-                                    )}
-                                    {mMediaType === 'video' && (
-                                      <span className="inline-flex items-center gap-0.5 text-[9.5px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/40">
-                                        <Film size={9} />
-                                        Відео
-                                      </span>
-                                    )}
-                                    {m.shortPriceInfo && (
-                                      <span className="text-[10px] font-medium text-emerald-400 bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-800/40">
-                                        {m.shortPriceInfo.replace(/\//g, '-')}
-                                      </span>
-                                    )}
-                                    {m.id === selectedModel && <Check size={14} className="text-[#CC785C]" />}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
@@ -1808,6 +1734,17 @@ export function ChatPanel({
             </div>
           </div>
         </div>
+
+        {/* Slide-Up Model Selector Bottom Sheet */}
+        {!activeAgent && (
+          <ChatModelSelectorSheet
+            isOpen={isDropdownOpen}
+            models={apiModels}
+            selectedModelId={selectedModel}
+            onSelectModel={(modelId) => onChangeModel(modelId)}
+            onClose={() => setIsDropdownOpen(false)}
+          />
+        )}
 
     </div>
   );

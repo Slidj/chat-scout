@@ -400,11 +400,33 @@ export default function App() {
   );
 
   const filteredModels = sortModelsByRankAndPrice(
-    models.filter(m => 
-      m.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-      m.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      m.apiModelId.toLowerCase().includes(searchQuery.toLowerCase())
-    )
+    models.filter(m => {
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return true;
+      const prov = providers.find(p => p.id === m.providerId);
+      const provMatch = prov
+        ? prov.name.toLowerCase().includes(q) || prov.description.toLowerCase().includes(q)
+        : false;
+      const id = `${m.apiModelId} ${m.name}`.toLowerCase();
+      const brandParts: string[] = [];
+      if (/claude|cloude|sonnet|haiku|opus/.test(id)) brandParts.push('anthropic');
+      if (/gpt|o1|o3|o4|dall-e|sora|chatgpt/.test(id)) brandParts.push('openai');
+      if (/gemini|gemma|imagen|veo/.test(id)) brandParts.push('google');
+      if (/deepseek/.test(id)) brandParts.push('deepseek');
+      if (/grok/.test(id)) brandParts.push('xai');
+      if (/llama/.test(id)) brandParts.push('meta');
+      if (/mistral|mixtral|codestral|pixtral/.test(id)) brandParts.push('mistral');
+      if (/qwen/.test(id)) brandParts.push('alibaba qwen');
+      if (/flux/.test(id)) brandParts.push('black forest labs bfl');
+
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q) ||
+        m.apiModelId.toLowerCase().includes(q) ||
+        provMatch ||
+        brandParts.join(' ').includes(q)
+      );
+    })
   );
 
   const totalAllModelsPages = Math.max(1, Math.ceil(filteredModels.length / MODELS_PER_PAGE));
