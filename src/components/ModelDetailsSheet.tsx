@@ -39,22 +39,56 @@ const TIER_LABELS_UK: Record<NonNullable<AiModel['tier']>, string> = {
   legendary: 'Флагман',
 };
 
-function ModalityIconTile({ modality }: { modality: ModelModality }) {
+interface ModalityIconTileProps {
+  modality: ModelModality;
+  tipText: string;
+  isActive: boolean;
+  alignLeft?: boolean;
+  onToggle: () => void;
+}
+
+function ModalityIconTile({
+  modality,
+  tipText,
+  isActive,
+  alignLeft = false,
+  onToggle,
+}: ModalityIconTileProps) {
   const meta = MODALITY_META[modality];
   return (
-    <span
-      title={meta.label}
-      aria-label={meta.label}
-      className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${meta.tileClass}`}
-    >
-      {modality === 'text' && (
-        <span className="text-[13px] font-bold leading-none select-none">T</span>
+    <div className="relative inline-flex shrink-0">
+      {isActive && (
+        <span
+          role="tooltip"
+          className={`absolute bottom-full mb-2 z-30 whitespace-nowrap px-2.5 py-1 rounded-lg bg-[#2B2925] border border-[#45423B] text-[11px] font-medium text-[#FAF8F5] shadow-xl pointer-events-none ${
+            alignLeft ? 'left-0' : 'left-1/2 -translate-x-1/2'
+          }`}
+        >
+          {tipText}
+        </span>
       )}
-      {modality === 'image' && <ImageIcon size={14} />}
-      {modality === 'file' && <FileText size={14} />}
-      {modality === 'audio' && <Mic size={14} />}
-      {modality === 'video' && <Film size={14} />}
-    </span>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        title={tipText}
+        aria-label={tipText}
+        aria-pressed={isActive}
+        className={`w-6 h-6 sm:w-7 sm:h-7 rounded-[7px] sm:rounded-lg border flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
+          meta.tileClass
+        } ${isActive ? 'ring-1 ring-[#FAF8F5]/50 scale-105' : ''}`}
+      >
+        {modality === 'text' && (
+          <span className="text-[11.5px] sm:text-[13px] font-bold leading-none select-none">T</span>
+        )}
+        {modality === 'image' && <ImageIcon size={12} className="sm:w-[14px] sm:h-[14px]" />}
+        {modality === 'file' && <FileText size={12} className="sm:w-[14px] sm:h-[14px]" />}
+        {modality === 'audio' && <Mic size={12} className="sm:w-[14px] sm:h-[14px]" />}
+        {modality === 'video' && <Film size={12} className="sm:w-[14px] sm:h-[14px]" />}
+      </button>
+    </div>
   );
 }
 
@@ -153,11 +187,19 @@ export function ModelDetailsSheet({
   const [renderedModel, setRenderedModel] = useState<AiModel | null>(model);
   const [isVisible, setIsVisible] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [activeModalityTip, setActiveModalityTip] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeModalityTip) return;
+    const timer = setTimeout(() => setActiveModalityTip(null), 2600);
+    return () => clearTimeout(timer);
+  }, [activeModalityTip]);
 
   useEffect(() => {
     if (model) {
       setRenderedModel(model);
       setCopiedId(false);
+      setActiveModalityTip(null);
       // Trigger slide-up on next animation frame so CSS transition runs smoothly from translateY(100%) -> 0
       const frame = requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -167,6 +209,7 @@ export function ModelDetailsSheet({
       return () => cancelAnimationFrame(frame);
     } else {
       setIsVisible(false);
+      setActiveModalityTip(null);
       const timer = setTimeout(() => {
         setRenderedModel(null);
       }, 280);
@@ -233,7 +276,10 @@ export function ModelDetailsSheet({
             ? 'translate-y-0 opacity-100 sm:scale-100'
             : 'translate-y-full sm:translate-y-10 opacity-0 sm:scale-[0.98]'
         }`}
-        onClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (activeModalityTip) setActiveModalityTip(null);
+        }}
       >
         {/* Mobile Grab Handle */}
         <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
@@ -328,64 +374,82 @@ export function ModelDetailsSheet({
           <section aria-label="Орієнтири та тарифікація">
             <div className="grid grid-cols-2 gap-3">
               {/* 1. Modalities Card */}
-              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col">
                 <div className="text-xs text-[#8E8B83] mb-2.5">Модальність</div>
-                <div>
-                  <div
-                    className="flex flex-wrap items-center gap-1.5"
-                    aria-label={`Вхід: ${inputSummary}. Вихід: ${outputSummary}`}
-                  >
-                    <div className="flex flex-wrap items-center gap-1">
-                      {specs.inputModalities.map((mod) => (
-                        <ModalityIconTile key={`in-${mod}`} modality={mod} />
-                      ))}
-                    </div>
-                    <ArrowRight size={13} className="text-[#8E8B83] shrink-0 mx-0.5" aria-hidden="true" />
-                    <div className="flex flex-wrap items-center gap-1">
-                      {specs.outputModalities.map((mod) => (
-                        <ModalityIconTile key={`out-${mod}`} modality={mod} />
-                      ))}
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-[#7E7B74] mt-2 leading-snug">
-                    {inputSummary} → {outputSummary}
-                  </div>
+                <div
+                  className="flex flex-wrap items-center gap-1"
+                  aria-label={`Вхід: ${inputSummary}. Вихід: ${outputSummary}`}
+                >
+                  {specs.inputModalities.map((mod, idx) => {
+                    const key = `in-${mod}`;
+                    const tip = `${MODALITY_META[mod].shortLabel} · вхід`;
+                    return (
+                      <ModalityIconTile
+                        key={key}
+                        modality={mod}
+                        tipText={tip}
+                        isActive={activeModalityTip === key}
+                        alignLeft={idx === 0}
+                        onToggle={() =>
+                          setActiveModalityTip((prev) => (prev === key ? null : key))
+                        }
+                      />
+                    );
+                  })}
+                  <ArrowRight
+                    size={12}
+                    className="text-[#8E8B83] shrink-0 mx-0.5"
+                    aria-hidden="true"
+                  />
+                  {specs.outputModalities.map((mod) => {
+                    const key = `out-${mod}`;
+                    const tip = `${MODALITY_META[mod].shortLabel} · вихід`;
+                    return (
+                      <ModalityIconTile
+                        key={key}
+                        modality={mod}
+                        tipText={tip}
+                        isActive={activeModalityTip === key}
+                        onToggle={() =>
+                          setActiveModalityTip((prev) => (prev === key ? null : key))
+                        }
+                      />
+                    );
+                  })}
                 </div>
               </div>
 
               {/* 2. Pricing Card (white crisp numerals) */}
-              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col">
                 <div className="text-xs text-[#8E8B83] mb-2">
                   {pricing.mode === 'split' ? 'Ціна (вхід / вихід)' : 'Вартість'}
                 </div>
-                <div>
-                  {pricing.mode === 'split' ? (
-                    <>
-                      <div className="text-[15px] sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
-                        {pricing.inputPrice} <span className="text-[#78756E] font-medium">/</span> {pricing.outputPrice}
-                      </div>
-                      {pricing.unitLabel && (
-                        <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div className="text-[15px] sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
-                        {pricing.singleValue}
-                      </div>
-                      {pricing.unitLabel && (
-                        <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
-                      )}
-                    </>
-                  )}
-                </div>
+                {pricing.mode === 'split' ? (
+                  <>
+                    <div className="text-[15px] sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
+                      {pricing.inputPrice} <span className="text-[#78756E] font-medium">/</span> {pricing.outputPrice}
+                    </div>
+                    {pricing.unitLabel && (
+                      <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[15px] sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
+                      {pricing.singleValue}
+                    </div>
+                    {pricing.unitLabel && (
+                      <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
+                    )}
+                  </>
+                )}
               </div>
 
               {/* 3. Context Window Card */}
               {specs.contextLength && (
-                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
-                  <div className="text-xs text-[#8E8B83] mb-1.5">Контекст</div>
-                  <div className="text-lg sm:text-xl font-bold text-[#FAF8F5] tabular-nums tracking-tight">
+                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col">
+                  <div className="text-xs text-[#8E8B83] mb-2">Контекст</div>
+                  <div className="text-lg sm:text-xl font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
                     {specs.contextLength}
                   </div>
                 </div>
@@ -393,8 +457,8 @@ export function ModelDetailsSheet({
 
               {/* 4. Release Date Card */}
               {specs.releaseDate && (
-                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
-                  <div className="text-xs text-[#8E8B83] mb-1.5">Реліз</div>
+                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col">
+                  <div className="text-xs text-[#8E8B83] mb-2">Реліз</div>
                   <div className="text-base sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
                     {specs.releaseDate}
                   </div>
@@ -403,8 +467,8 @@ export function ModelDetailsSheet({
 
               {/* 5. Knowledge Cutoff Card */}
               {specs.knowledgeCutoff && (
-                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
-                  <div className="text-xs text-[#8E8B83] mb-1.5">Поріг знань</div>
+                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col">
+                  <div className="text-xs text-[#8E8B83] mb-2">Поріг знань</div>
                   <div className="text-base sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
                     {specs.knowledgeCutoff}
                   </div>
