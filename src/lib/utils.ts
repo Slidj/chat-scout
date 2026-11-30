@@ -36,6 +36,103 @@ export const getTierSubtextColor = (tier?: string) => {
   }
 };
 
+const TIER_RANK_ORDER: Record<string, number> = {
+  legendary: 5,
+  epic: 4,
+  rare: 3,
+  uncommon: 2,
+  common: 1,
+};
+
+export const getTierRank = (tier?: string): number => {
+  if (!tier) return 1;
+  return TIER_RANK_ORDER[tier.toLowerCase()] ?? 1;
+};
+
+/**
+ * Extracts a comparable numeric price score (in UAH-normalized units) from model pricing text.
+ * Higher output/max price yields a higher score so flagship models sort above cheaper ones.
+ */
+export const parseModelPriceScore = (shortPriceInfo?: string, priceInfo?: string): number => {
+  const raw = (shortPriceInfo || priceInfo || '').trim();
+  if (!raw) return -1;
+
+  if (/^(?:free|безкоштовно|бесплатно)\b/i.test(raw)) {
+    return 0;
+  }
+
+  // Strip unit suffix like ": 1м токенів" or "за 1M токенів" so "1M" isn't parsed as a price
+  const body = raw
+    .replace(/\s*:\s*.+$/, '')
+    .replace(/\s+(?:за|per)\s+\d*\s*[a-zа-яіїєґ]+.*$/i, '')
+    .trim();
+
+  const matches = body.match(/\d+(?:[.,]\d+)?/g);
+  if (!matches || matches.length === 0) {
+    return -1;
+  }
+
+  const numbers = matches
+    .map((m) => parseFloat(m.replace(',', '.')))
+    .filter((n) => Number.isFinite(n));
+
+  if (numbers.length === 0) return -1;
+
+  const maxVal = Math.max(...numbers);
+  const avgVal = numbers.reduce((acc, n) => acc + n, 0) / numbers.length;
+  const isUsd = /(?:\$|usd)/i.test(body) && !/(?:₴|грн|uah)/i.test(body);
+  const multiplier = isUsd ? 44.37 : 1;
+
+  // Combine max price (primary) with average price (tie-breaker)
+  return (maxVal + avgVal * 0.001) * multiplier;
+};
+
+/**
+ * Sorts AI models logically:
+ * 1. Highest RPG rank/tier first (legendary -> epic -> rare -> uncommon -> common)
+ * 2. Highest price first within the same tier
+ * 3. Alphabetical by name as final tie-breaker
+ */
+export const sortModelsByRankAndPrice = <
+  T extends { tier?: string; shortPriceInfo?: string; priceInfo?: string; name?: string }
+>(
+  items: T[]
+): T[] => {
+  return [...items].sort((a, b) => {
+    const rankDiff = getTierRank(b.tier) - getTierRank(a.tier);
+    if (rankDiff !== 0) return rankDiff;
+
+    const priceDiff =
+      parseModelPriceScore(b.shortPriceInfo, b.priceInfo) -
+      parseModelPriceScore(a.shortPriceInfo, a.priceInfo);
+    if (Math.abs(priceDiff) > 1e-6) return priceDiff;
+
+    return (a.name || '').localeCompare(b.name || '', 'uk');
+  });
+};
+
+export const getPaginationRange = (current: number, total: number): (number | string)[] => {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const delta = 1;
+  const range: (number | string)[] = [];
+  const left = current - delta;
+  const right = current + delta;
+
+  range.push(1);
+  if (left > 2) range.push('...');
+
+  for (let i = Math.max(2, left); i <= Math.min(total - 1, right); i++) {
+    range.push(i);
+  }
+
+  if (right < total - 1) range.push('...');
+  range.push(total);
+
+  return range;
+};
+
 // Comprehensive Tailwind color map so any bg-{color}-{shade} resolves to true hex
 const TAILWIND_COLOR_MAP: Record<string, string> = {
   // AI Brand Colors

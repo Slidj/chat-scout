@@ -20,7 +20,16 @@ import {
   subscribePreloaderSettings, getCachedPreloaderSettings, PreloaderSettings, DEFAULT_PRELOADER_SETTINGS,
   ChatSession, subscribeUserChats, deleteChatSession, subscribeToAgents
 } from './lib/db';
-import { getTierClasses, getTierTextColor, getTierSubtextColor, resolveColorToHex } from './lib/utils';
+import {
+  getTierClasses,
+  getTierTextColor,
+  getTierSubtextColor,
+  resolveColorToHex,
+  sortModelsByRankAndPrice,
+  getPaginationRange
+} from './lib/utils';
+
+const MODELS_PER_PAGE = 10;
 
 declare global {
   interface Window {
@@ -65,6 +74,8 @@ export default function App() {
   const [selectedProvider, setSelectedProvider] = useState<Provider | null>(null);
   const [selectedModelDetails, setSelectedModelDetails] = useState<AiModel | null>(null);
   const [activeTab, setActiveTab] = useState<'providers' | 'models' | 'agents'>('providers');
+  const [providerPage, setProviderPage] = useState(1);
+  const [allModelsPage, setAllModelsPage] = useState(1);
   
   // Api State
   const [apiModels, setApiModels] = useState<Model[]>([]);
@@ -86,7 +97,8 @@ export default function App() {
       setProviders(p);
       setModels(m);
       if (m.length > 0 && !activeChatModelId) {
-        setActiveChatModelId(m[0].apiModelId);
+        const sortedDefault = sortModelsByRankAndPrice(m);
+        setActiveChatModelId(sortedDefault[0].apiModelId);
       }
     } catch (e) {
       console.error(e);
@@ -292,7 +304,9 @@ export default function App() {
 
   const openProvider = (provider: Provider) => {
     setSelectedProvider(provider);
+    setProviderPage(1);
     setCurrentView('provider');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const openModelDetails = (model: AiModel) => {
@@ -374,17 +388,116 @@ export default function App() {
     }
   };
 
+  // Reset pagination when search query changes
+  useEffect(() => {
+    setAllModelsPage(1);
+  }, [searchQuery]);
+
   // Filtered providers, models, and agents based on search
   const filteredProviders = providers.filter(p => 
     p.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
     p.description.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const filteredModels = models.filter(m => 
-    m.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-    m.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    m.apiModelId.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredModels = sortModelsByRankAndPrice(
+    models.filter(m => 
+      m.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+      m.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      m.apiModelId.toLowerCase().includes(searchQuery.toLowerCase())
+    )
   );
+
+  const totalAllModelsPages = Math.max(1, Math.ceil(filteredModels.length / MODELS_PER_PAGE));
+  const safeAllModelsPage = Math.min(Math.max(1, allModelsPage), totalAllModelsPages);
+  const paginatedAllModels = filteredModels.slice(
+    (safeAllModelsPage - 1) * MODELS_PER_PAGE,
+    safeAllModelsPage * MODELS_PER_PAGE
+  );
+
+  const sortedProviderModels = selectedProvider
+    ? sortModelsByRankAndPrice(models.filter(m => m.providerId === selectedProvider.id))
+    : [];
+  const totalProviderPages = Math.max(1, Math.ceil(sortedProviderModels.length / MODELS_PER_PAGE));
+  const safeProviderPage = Math.min(Math.max(1, providerPage), totalProviderPages);
+  const paginatedProviderModels = sortedProviderModels.slice(
+    (safeProviderPage - 1) * MODELS_PER_PAGE,
+    safeProviderPage * MODELS_PER_PAGE
+  );
+
+  const renderPaginationBar = (
+    currentPage: number,
+    totalPages: number,
+    totalItems: number,
+    onPageChange: (nextPage: number) => void
+  ) => {
+    if (totalPages <= 1) return null;
+    const range = getPaginationRange(currentPage, totalPages);
+    const startIdx = (currentPage - 1) * MODELS_PER_PAGE + 1;
+    const endIdx = Math.min(currentPage * MODELS_PER_PAGE, totalItems);
+
+    const handleSwitch = (p: number) => {
+      if (p < 1 || p > totalPages || p === currentPage) return;
+      onPageChange(p);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    return (
+      <div className="pt-3 flex flex-col items-center gap-2.5">
+        <div className="text-[11px] text-[#8A8780] tabular-nums">
+          Показано {startIdx}–{endIdx} із {totalItems} моделей
+        </div>
+        <nav
+          aria-label="Навігація сторінками моделей"
+          className="inline-flex items-center gap-1.5 bg-[#201F1C] border border-[#32302B] rounded-2xl p-1.5 shadow-md"
+        >
+          <button
+            type="button"
+            disabled={currentPage === 1}
+            onClick={() => handleSwitch(currentPage - 1)}
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#C8C3B8] hover:text-white hover:bg-[#2E2C28] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+            aria-label="Попередня сторінка"
+          >
+            <ChevronLeft size={16} />
+          </button>
+
+          {range.map((item, idx) =>
+            typeof item === 'number' ? (
+              <button
+                key={`page-${item}`}
+                type="button"
+                onClick={() => handleSwitch(item)}
+                className={`min-w-[36px] h-9 px-2.5 rounded-xl text-xs font-semibold tabular-nums transition-all ${
+                  item === currentPage
+                    ? 'bg-[#CC785C] text-white shadow-sm'
+                    : 'text-[#C8C3B8] hover:text-white hover:bg-[#2E2C28]'
+                }`}
+                aria-current={item === currentPage ? 'page' : undefined}
+              >
+                {item}
+              </button>
+            ) : (
+              <span
+                key={`ellipsis-${idx}`}
+                className="px-1.5 text-xs text-[#6E6B64] select-none"
+              >
+                …
+              </span>
+            )
+          )}
+
+          <button
+            type="button"
+            disabled={currentPage === totalPages}
+            onClick={() => handleSwitch(currentPage + 1)}
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#C8C3B8] hover:text-white hover:bg-[#2E2C28] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+            aria-label="Наступна сторінка"
+          >
+            <ChevronRight size={16} />
+          </button>
+        </nav>
+      </div>
+    );
+  };
 
   const filteredAgents = agents.filter(a => {
     const q = searchQuery.toLowerCase();
@@ -397,24 +510,24 @@ export default function App() {
   });
 
   const enrichedChatModels = models.length > 0
-    ? models
-        .filter(m => !apiKey || apiModels.length === 0 || apiModels.some(am => am.id === m.apiModelId))
-        .map(m => {
-          const prov = providers.find(p => p.id === m.providerId);
-          const amMatch = apiModels.find(am => am.id === m.apiModelId);
-          return {
-            id: m.apiModelId,
-            name: m.name,
-            tier: m.tier,
-            modelType: m.modelType || amMatch?.modelType,
-            supportedEndpoints: amMatch?.supportedEndpoints,
-            shortPriceInfo: m.shortPriceInfo,
-            priceInfo: m.priceInfo,
-            providerName: prov?.name,
-            providerColor: prov?.color,
-            providerLogoUrl: prov?.logoUrl,
-          };
-        })
+    ? sortModelsByRankAndPrice(
+        models.filter(m => !apiKey || apiModels.length === 0 || apiModels.some(am => am.id === m.apiModelId))
+      ).map(m => {
+        const prov = providers.find(p => p.id === m.providerId);
+        const amMatch = apiModels.find(am => am.id === m.apiModelId);
+        return {
+          id: m.apiModelId,
+          name: m.name,
+          tier: m.tier,
+          modelType: m.modelType || amMatch?.modelType,
+          supportedEndpoints: amMatch?.supportedEndpoints,
+          shortPriceInfo: m.shortPriceInfo,
+          priceInfo: m.priceInfo,
+          providerName: prov?.name,
+          providerColor: prov?.color,
+          providerLogoUrl: prov?.logoUrl,
+        };
+      })
     : apiModels.map(am => ({
         id: am.id,
         name: am.name,
@@ -424,7 +537,7 @@ export default function App() {
       }));
 
   return (
-    <div className="min-h-screen bg-[#171614] text-[#ECE8E1] font-sans pb-24 selection:bg-[#CC785C]/30 selection:text-white">
+    <div className="min-h-screen bg-[#171614] text-[#ECE8E1] font-sans pb-28 selection:bg-[#CC785C]/30 selection:text-white">
       
       {/* App Preloader (Video/GIF for 1st visit / new video, Harmonic Wave for repeat visits) */}
       {isPreloaderActive && (
@@ -763,9 +876,9 @@ export default function App() {
 
             ) : (
 
-              /* All Models List */
+              /* All Models List (Sorted by Tier & Price, 10 per page) */
               <div className="space-y-3">
-                {filteredModels.map(model => {
+                {paginatedAllModels.map(model => {
                   const prov = providers.find(p => p.id === model.providerId);
                   const amMatch = apiModels.find(am => am.id === model.apiModelId);
                   const mediaType = inferModelMediaType(model.apiModelId, model.modelType || amMatch?.modelType, amMatch?.supportedEndpoints);
@@ -816,6 +929,13 @@ export default function App() {
                     </div>
                   );
                 })}
+
+                {renderPaginationBar(
+                  safeAllModelsPage,
+                  totalAllModelsPages,
+                  filteredModels.length,
+                  setAllModelsPage
+                )}
               </div>
 
             )}
@@ -847,14 +967,12 @@ export default function App() {
             <div className="flex justify-between items-center pt-2">
               <h3 className="text-sm font-semibold text-[#ECE8E1]">Доступні моделі</h3>
               <span className="text-xs text-[#8A8780]">
-                {models.filter(m => m.providerId === selectedProvider.id).length} моделей
+                {sortedProviderModels.length} моделей
               </span>
             </div>
             
             <div className="space-y-3">
-              {models
-                .filter(m => m.providerId === selectedProvider.id)
-                .map(model => {
+              {paginatedProviderModels.map(model => {
                   const amMatch = apiModels.find(am => am.id === model.apiModelId);
                   const mediaType = inferModelMediaType(model.apiModelId, model.modelType || amMatch?.modelType, amMatch?.supportedEndpoints);
                   return (
@@ -893,6 +1011,13 @@ export default function App() {
                   );
                 })}
             </div>
+
+            {renderPaginationBar(
+              safeProviderPage,
+              totalProviderPages,
+              sortedProviderModels.length,
+              setProviderPage
+            )}
           </div>
         )}
 
