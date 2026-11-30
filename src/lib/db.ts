@@ -104,13 +104,14 @@ export const deleteProvider = async (id: string) => {
 };
 
 export const saveModel = async (model: Omit<AiModel, 'id'>) => {
-  const docRef = await addDoc(collection(db, 'models'), model);
-  return { ...model, id: docRef.id } as AiModel;
+  const clean = sanitizeForFirestore(model);
+  const docRef = await addDoc(collection(db, 'models'), clean);
+  return { ...clean, id: docRef.id } as AiModel;
 };
 
 export const updateModel = async (model: AiModel) => {
   const { id, ...data } = model;
-  await setDoc(doc(db, 'models', id), data);
+  await setDoc(doc(db, 'models', id), sanitizeForFirestore(data));
 };
 
 export const deleteModel = async (id: string) => {

@@ -1,4 +1,4 @@
-import { MediaAttachment, ModelMediaType } from '../types';
+import { MediaAttachment, ModelMediaType, ModelModality } from '../types';
 import { createTinyImageThumbnail, saveTempMediaBlob } from './mediaCache';
 
 const BASE_URLS = [
@@ -21,6 +21,9 @@ export interface Model {
   name: string;
   modelType?: ModelMediaType;
   supportedEndpoints?: string[];
+  contextLength?: string;
+  inputModalities?: ModelModality[];
+  outputModalities?: ModelModality[];
 }
 
 export interface ChatRequestOptions {
@@ -468,15 +471,39 @@ export async function fetchModels(apiKey: string): Promise<Model[]> {
     });
     
     if (data && data.data) {
+      const parseModalities = (arr: unknown): ModelModality[] | undefined => {
+        if (!Array.isArray(arr)) return undefined;
+        const out: ModelModality[] = [];
+        for (const item of arr) {
+          const val = String(item || '').trim().toLowerCase();
+          let mapped: ModelModality | null = null;
+          if (val === 'text' || val === 'txt') mapped = 'text';
+          else if (val === 'image' || val === 'images' || val === 'vision') mapped = 'image';
+          else if (val === 'file' || val === 'files' || val === 'pdf' || val === 'document') mapped = 'file';
+          else if (val === 'audio' || val === 'speech') mapped = 'audio';
+          else if (val === 'video' || val === 'videos') mapped = 'video';
+          if (mapped && !out.includes(mapped)) out.push(mapped);
+        }
+        return out.length > 0 ? out : undefined;
+      };
+
       return data.data.map((m: any) => {
         const endpoints = Array.isArray(m.supported_endpoint_types)
           ? m.supported_endpoint_types.map(String)
           : undefined;
+        const rawCtx = m.context_length ?? m.max_context_length ?? m.context_window;
+        const contextLength = rawCtx ? String(rawCtx) : undefined;
+        const inputModalities = parseModalities(m.architecture?.input_modalities ?? m.input_modalities);
+        const outputModalities = parseModalities(m.architecture?.output_modalities ?? m.output_modalities);
+
         return {
           id: m.id,
           name: m.id,
           supportedEndpoints: endpoints,
-          modelType: inferModelMediaType(m.id, undefined, endpoints)
+          modelType: inferModelMediaType(m.id, undefined, endpoints),
+          contextLength,
+          inputModalities,
+          outputModalities,
         };
       });
     }

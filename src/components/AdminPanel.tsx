@@ -13,7 +13,13 @@ import {
 } from '../lib/db';
 import { fetchModels, resolveMediaLink, inferModelMediaType, Model } from '../lib/api';
 import { buildActivityChartData, ChartBucket, ChartTimeframe } from '../lib/analytics';
-import { Provider, AiModel, Agent, ModelMediaType } from '../types';
+import {
+  ALL_MODALITIES,
+  MODALITY_META,
+  inferKnownModelInfo,
+  resolveModelSpecs,
+} from '../lib/modelSpecs';
+import { Provider, AiModel, Agent, ModelMediaType, ModelModality } from '../types';
 import { AppPreloader } from './AppPreloader';
 import { 
   Plus, Edit2, Edit3, Trash2, X, Upload, Check, Palette, Shield, 
@@ -23,7 +29,7 @@ import {
   UserCheck, ArrowUpRight, Copy, Ban, Unlock, ChevronLeft,
   ChevronsLeft, ChevronsRight, Info, CreditCard, Gift, Send,
   ExternalLink, FileText, Image as ImageIcon, CheckCircle, XCircle,
-  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot
+  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic
 } from 'lucide-react';
 import { resolveColorToHex, COLOR_PRESETS, ColorPreset, resizeImageFile, getTierClasses } from '../lib/utils';
 
@@ -1828,6 +1834,15 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
                             </span>
                             <span>•</span>
                             <span className="text-[#C5C2BA]">{m.shortPriceInfo || m.priceInfo}</span>
+                            {(() => {
+                              const resolved = resolveModelSpecs(m, amMatch);
+                              return resolved.contextLength ? (
+                                <>
+                                  <span>•</span>
+                                  <span className="text-[#9E9A92]">{resolved.contextLength}</span>
+                                </>
+                              ) : null;
+                            })()}
                           </div>
 
                           {m.description && (
@@ -4564,6 +4579,10 @@ function ProviderFormModal({ provider, onClose, onSave }: any) {
 function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
   const initialApiId = model?.apiModelId || (apiModels && apiModels.length > 0 ? apiModels[0].id : '');
   const initialApiMatch = (apiModels || []).find((m: Model) => m.id === initialApiId);
+  const initialType: ModelMediaType =
+    model?.modelType || inferModelMediaType(initialApiId, undefined, initialApiMatch?.supportedEndpoints);
+  const initialKnown = inferKnownModelInfo(initialApiId, initialType, initialApiMatch);
+
   const [name, setName] = useState(model?.name || '');
   const [desc, setDesc] = useState(model?.description || '');
   const [apiId, setApiId] = useState(initialApiId);
@@ -4571,13 +4590,61 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
   const [shortPrice, setShortPrice] = useState(model?.shortPriceInfo || '');
   const [providerId, setProviderId] = useState(model?.providerId || (providers[0]?.id || ''));
   const [tier, setTier] = useState(model?.tier || 'common');
-  const [modelType, setModelType] = useState<ModelMediaType>(
-    model?.modelType || inferModelMediaType(initialApiId, undefined, initialApiMatch?.supportedEndpoints)
+  const [modelType, setModelType] = useState<ModelMediaType>(initialType);
+
+  const [inputModalities, setInputModalities] = useState<ModelModality[]>(
+    Array.isArray(model?.inputModalities) && model.inputModalities.length > 0
+      ? model.inputModalities
+      : initialKnown.inputModalities
   );
+  const [outputModalities, setOutputModalities] = useState<ModelModality[]>(
+    Array.isArray(model?.outputModalities) && model.outputModalities.length > 0
+      ? model.outputModalities
+      : initialKnown.outputModalities
+  );
+  const [contextLength, setContextLength] = useState(
+    model?.contextLength ?? initialKnown.contextLength ?? ''
+  );
+  const [releaseDate, setReleaseDate] = useState(
+    model?.releaseDate ?? initialKnown.releaseDate ?? ''
+  );
+  const [knowledgeCutoff, setKnowledgeCutoff] = useState(
+    model?.knowledgeCutoff ?? initialKnown.knowledgeCutoff ?? ''
+  );
+
+  const applyAutoDetect = (targetApiId: string, targetType: ModelMediaType, foundApi?: Model) => {
+    const inferred = inferKnownModelInfo(targetApiId, targetType, foundApi);
+    setInputModalities(inferred.inputModalities);
+    setOutputModalities(inferred.outputModalities);
+    if (inferred.contextLength) setContextLength(inferred.contextLength);
+    if (inferred.releaseDate) setReleaseDate(inferred.releaseDate);
+    if (inferred.knowledgeCutoff) setKnowledgeCutoff(inferred.knowledgeCutoff);
+  };
+
+  const toggleModality = (
+    list: ModelModality[],
+    setter: React.Dispatch<React.SetStateAction<ModelModality[]>>,
+    mod: ModelModality
+  ) => {
+    if (list.includes(mod)) {
+      if (list.length === 1) return; // keep at least one modality selected
+      setter(list.filter((item) => item !== mod));
+    } else {
+      setter([...list, mod]);
+    }
+  };
+
+  const renderModalityIcon = (mod: ModelModality) => {
+    if (mod === 'text') return <span className="text-xs font-bold leading-none">T</span>;
+    if (mod === 'image') return <ImageIcon size={13} />;
+    if (mod === 'file') return <FileText size={13} />;
+    if (mod === 'audio') return <Mic size={13} />;
+    return <Film size={13} />;
+  };
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="bg-[#242320] text-[#ECE8E1] p-6 rounded-3xl w-full max-w-md shadow-2xl border border-[#383632] max-h-[92vh] overflow-y-auto my-auto space-y-4">
+      <div className="bg-[#242320] text-[#ECE8E1] p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#383632] max-h-[92vh] overflow-y-auto my-auto space-y-4">
         <div className="flex justify-between items-center border-b border-[#33312D] pb-3">
           <h3 className="text-lg font-bold text-[#ECE8E1]">
             {model ? 'Редагувати модель' : 'Додати нову модель'}
@@ -4616,7 +4683,11 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 setApiId(val);
                 const found = apiModels.find((m: Model) => m.id === val);
                 if (found && !name) setName(found.name);
-                setModelType(inferModelMediaType(val, found?.modelType, found?.supportedEndpoints));
+                const nextType = inferModelMediaType(val, found?.modelType, found?.supportedEndpoints);
+                setModelType(nextType);
+                if (!model) {
+                  applyAutoDetect(val, nextType, found);
+                }
               }}
             >
               <option value="" disabled>Оберіть модель зі списку доступних</option>
@@ -4638,7 +4709,9 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 const val = e.target.value;
                 setApiId(val);
                 if (!model) {
-                  setModelType(inferModelMediaType(val));
+                  const nextType = inferModelMediaType(val);
+                  setModelType(nextType);
+                  applyAutoDetect(val, nextType);
                 }
               }} 
             />
@@ -4672,7 +4745,15 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setModelType(opt.id)}
+                onClick={() => {
+                  setModelType(opt.id);
+                  if (!model) {
+                    const found = (apiModels || []).find((m: Model) => m.id === apiId);
+                    const inferred = inferKnownModelInfo(apiId, opt.id, found);
+                    setInputModalities(inferred.inputModalities);
+                    setOutputModalities(inferred.outputModalities);
+                  }
+                }}
                 className={`py-2 px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
                   modelType === opt.id
                     ? 'bg-[#CC785C]/20 border-[#CC785C] text-[#FAF8F5] shadow-xs'
@@ -4683,6 +4764,122 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 <span>{opt.label}</span>
               </button>
             ))}
+          </div>
+        </div>
+
+        {/* Model Specs Section: Modalities + Context + Release + Knowledge Cutoff */}
+        <div className="bg-[#1B1A17] border border-[#34322D] rounded-2xl p-3.5 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#ECE8E1] uppercase tracking-wider">
+              Орієнтири моделі
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const found = (apiModels || []).find((m: Model) => m.id === apiId);
+                applyAutoDetect(apiId, modelType, found);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#2A2622] hover:bg-[#36302B] border border-[#CC785C]/35 text-[11px] font-medium text-[#E59275] transition-colors"
+              title="Розпізнати модальність та параметри за ID моделі"
+            >
+              <Sparkles size={12} />
+              <span>Автовизначити</span>
+            </button>
+          </div>
+
+          {/* Input Modalities */}
+          <div>
+            <label className="block text-[11px] font-medium text-[#9E9A92] mb-1.5">
+              На вході (що приймає)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_MODALITIES.map((mod) => {
+                const active = inputModalities.includes(mod);
+                const meta = MODALITY_META[mod];
+                return (
+                  <button
+                    key={`edit-in-${mod}`}
+                    type="button"
+                    onClick={() => toggleModality(inputModalities, setInputModalities, mod)}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-all ${
+                      active
+                        ? meta.tileClass
+                        : 'bg-[#23221E] border-[#34322D] text-[#7E7B74] hover:text-[#C5C2BA]'
+                    }`}
+                  >
+                    {renderModalityIcon(mod)}
+                    <span>{meta.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Output Modalities */}
+          <div>
+            <label className="block text-[11px] font-medium text-[#9E9A92] mb-1.5">
+              На виході (що генерує)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_MODALITIES.map((mod) => {
+                const active = outputModalities.includes(mod);
+                const meta = MODALITY_META[mod];
+                return (
+                  <button
+                    key={`edit-out-${mod}`}
+                    type="button"
+                    onClick={() => toggleModality(outputModalities, setOutputModalities, mod)}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-all ${
+                      active
+                        ? meta.tileClass
+                        : 'bg-[#23221E] border-[#34322D] text-[#7E7B74] hover:text-[#C5C2BA]'
+                    }`}
+                  >
+                    {renderModalityIcon(mod)}
+                    <span>{meta.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Context, Release Date, Knowledge Cutoff */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+            <div>
+              <label className="block text-[11px] font-medium text-[#9E9A92] mb-1">
+                Контекст
+              </label>
+              <input
+                className="w-full px-2.5 py-2 text-xs border border-[#383632] bg-[#242320] text-[#ECE8E1] placeholder-[#6E6B64] rounded-xl focus:outline-none focus:border-[#CC785C]"
+                placeholder="напр. 200K, 1.1M"
+                value={contextLength}
+                onChange={(e) => setContextLength(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-[#9E9A92] mb-1">
+                Реліз
+              </label>
+              <input
+                className="w-full px-2.5 py-2 text-xs border border-[#383632] bg-[#242320] text-[#ECE8E1] placeholder-[#6E6B64] rounded-xl focus:outline-none focus:border-[#CC785C]"
+                placeholder="напр. 9 лип. 2026"
+                value={releaseDate}
+                onChange={(e) => setReleaseDate(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-[#9E9A92] mb-1">
+                Поріг знань
+              </label>
+              <input
+                className="w-full px-2.5 py-2 text-xs border border-[#383632] bg-[#242320] text-[#ECE8E1] placeholder-[#6E6B64] rounded-xl focus:outline-none focus:border-[#CC785C]"
+                placeholder="напр. Лют. 2026"
+                value={knowledgeCutoff}
+                onChange={(e) => setKnowledgeCutoff(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
@@ -4753,7 +4950,23 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
           <button 
             type="button"
             disabled={!name.trim() || !apiId.trim()}
-            onClick={() => onSave({ name: name.trim(), description: desc.trim(), apiModelId: apiId.trim(), priceInfo: price.trim(), shortPriceInfo: shortPrice.trim(), providerId, tier, modelType })} 
+            onClick={() =>
+              onSave({
+                name: name.trim(),
+                description: desc.trim(),
+                apiModelId: apiId.trim(),
+                priceInfo: price.trim(),
+                shortPriceInfo: shortPrice.trim(),
+                providerId,
+                tier,
+                modelType,
+                inputModalities,
+                outputModalities,
+                contextLength: contextLength.trim() || undefined,
+                releaseDate: releaseDate.trim() || undefined,
+                knowledgeCutoff: knowledgeCutoff.trim() || undefined,
+              })
+            } 
             className="px-5 py-2.5 text-sm font-semibold bg-[#CC785C] hover:bg-[#D97757] disabled:opacity-50 text-white rounded-xl shadow-md transition-colors"
           >
             Зберегти

@@ -1,12 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { X, MessageSquare, Copy, Check, Image as ImageIcon, Film } from 'lucide-react';
-import { AiModel, Provider } from '../types';
-import { inferModelMediaType } from '../lib/api';
+import {
+  X,
+  MessageSquare,
+  Copy,
+  Check,
+  Image as ImageIcon,
+  Film,
+  FileText,
+  Mic,
+  ArrowRight,
+} from 'lucide-react';
+import { AiModel, ModelModality, Provider } from '../types';
+import { inferModelMediaType, Model } from '../lib/api';
+import { MODALITY_META, resolveModelSpecs } from '../lib/modelSpecs';
 import { resolveColorToHex } from '../lib/utils';
 
 interface ModelDetailsSheetProps {
   model: AiModel | null;
   provider?: Provider | null;
+  apiMatch?: Model | null;
   onClose: () => void;
   onStartChat: (apiModelId: string) => void;
 }
@@ -26,6 +38,25 @@ const TIER_LABELS_UK: Record<NonNullable<AiModel['tier']>, string> = {
   epic: 'Епічна',
   legendary: 'Флагман',
 };
+
+function ModalityIconTile({ modality }: { modality: ModelModality }) {
+  const meta = MODALITY_META[modality];
+  return (
+    <span
+      title={meta.label}
+      aria-label={meta.label}
+      className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${meta.tileClass}`}
+    >
+      {modality === 'text' && (
+        <span className="text-[13px] font-bold leading-none select-none">T</span>
+      )}
+      {modality === 'image' && <ImageIcon size={14} />}
+      {modality === 'file' && <FileText size={14} />}
+      {modality === 'audio' && <Mic size={14} />}
+      {modality === 'video' && <Film size={14} />}
+    </span>
+  );
+}
 
 export function parseModelPricing(priceInfo: string, shortPriceInfo?: string): ParsedPricing {
   const raw = (priceInfo || shortPriceInfo || '').trim();
@@ -115,6 +146,7 @@ function formatDescriptionParagraphs(description: string): string[] {
 export function ModelDetailsSheet({
   model,
   provider,
+  apiMatch,
   onClose,
   onStartChat,
 }: ModelDetailsSheetProps) {
@@ -162,7 +194,15 @@ export function ModelDetailsSheet({
   const tierLabel = renderedModel.tier && renderedModel.tier !== 'common'
     ? TIER_LABELS_UK[renderedModel.tier]
     : null;
-  const mediaType = inferModelMediaType(renderedModel.apiModelId, renderedModel.modelType);
+  const mediaType = inferModelMediaType(
+    renderedModel.apiModelId,
+    renderedModel.modelType,
+    apiMatch?.supportedEndpoints
+  );
+  const specs = resolveModelSpecs(renderedModel, apiMatch || undefined);
+
+  const inputSummary = specs.inputModalities.map(m => MODALITY_META[m].shortLabel).join(', ');
+  const outputSummary = specs.outputModalities.map(m => MODALITY_META[m].shortLabel).join(', ');
 
   const handleCopyApiId = () => {
     if (!renderedModel.apiModelId) return;
@@ -265,57 +305,14 @@ export function ModelDetailsSheet({
         </div>
 
         {/* Scrollable Editorial Body */}
-        <div className="flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 space-y-6">
-          {/* Pricing Block */}
-          <section aria-label="Вартість використання">
-            <div className="text-xs font-medium text-[#8E8B83] mb-2.5">
-              {mediaType === 'text' ? 'Тарифікація токенів' : 'Тарифікація генерації'}
-            </div>
-
-            {pricing.mode === 'split' ? (
-              <div className="grid grid-cols-2 gap-3">
-                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4">
-                  <div className="text-xs text-[#8E8B83]">Вхідні токени</div>
-                  <div className="text-lg sm:text-xl font-bold text-[#FAF8F5] tabular-nums mt-1 tracking-tight">
-                    {pricing.inputPrice}
-                  </div>
-                  {pricing.unitLabel && (
-                    <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
-                  )}
-                </div>
-
-                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4">
-                  <div className="text-xs text-[#8E8B83]">Вихідні токени</div>
-                  <div className="text-lg sm:text-xl font-bold text-[#FAF8F5] tabular-nums mt-1 tracking-tight">
-                    {pricing.outputPrice}
-                  </div>
-                  {pricing.unitLabel && (
-                    <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-4 flex items-baseline justify-between gap-3">
-                <div>
-                  <div className="text-xs text-[#8E8B83]">Вартість</div>
-                  <div className="text-lg font-bold text-[#FAF8F5] tabular-nums mt-0.5">
-                    {pricing.singleValue}
-                  </div>
-                </div>
-                {pricing.unitLabel && (
-                  <div className="text-xs text-[#8E8B83] text-right">{pricing.unitLabel}</div>
-                )}
-              </div>
-            )}
-          </section>
-
+        <div className="flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 space-y-5">
           {/* Readable Mobile Description */}
           <section aria-label="Опис можливостей">
             <div className="text-xs font-medium text-[#8E8B83] mb-2">
               Про модель
             </div>
             {paragraphs.length > 0 ? (
-              <div className="space-y-3 text-[15px] sm:text-[15.5px] leading-[1.68] text-[#DEDAD0] max-w-[65ch]">
+              <div className="space-y-2.5 text-[15px] sm:text-[15.5px] leading-[1.65] text-[#DEDAD0] max-w-[65ch]">
                 {paragraphs.map((para, idx) => (
                   <p key={idx}>{para}</p>
                 ))}
@@ -325,6 +322,95 @@ export function ModelDetailsSheet({
                 Детальний опис для цієї моделі ще не додано.
               </p>
             )}
+          </section>
+
+          {/* 2-Column Bento Spec & Pricing Grid (Modalities, Price, Context, Release, Knowledge Cutoff) */}
+          <section aria-label="Орієнтири та тарифікація">
+            <div className="grid grid-cols-2 gap-3">
+              {/* 1. Modalities Card */}
+              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+                <div className="text-xs text-[#8E8B83] mb-2.5">Модальність</div>
+                <div>
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    aria-label={`Вхід: ${inputSummary}. Вихід: ${outputSummary}`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1">
+                      {specs.inputModalities.map((mod) => (
+                        <ModalityIconTile key={`in-${mod}`} modality={mod} />
+                      ))}
+                    </div>
+                    <ArrowRight size={13} className="text-[#8E8B83] shrink-0 mx-0.5" aria-hidden="true" />
+                    <div className="flex flex-wrap items-center gap-1">
+                      {specs.outputModalities.map((mod) => (
+                        <ModalityIconTile key={`out-${mod}`} modality={mod} />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-[#7E7B74] mt-2 leading-snug">
+                    {inputSummary} → {outputSummary}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Pricing Card (white crisp numerals) */}
+              <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+                <div className="text-xs text-[#8E8B83] mb-2">
+                  {pricing.mode === 'split' ? 'Ціна (вхід / вихід)' : 'Вартість'}
+                </div>
+                <div>
+                  {pricing.mode === 'split' ? (
+                    <>
+                      <div className="text-[15px] sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
+                        {pricing.inputPrice} <span className="text-[#78756E] font-medium">/</span> {pricing.outputPrice}
+                      </div>
+                      {pricing.unitLabel && (
+                        <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-[15px] sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
+                        {pricing.singleValue}
+                      </div>
+                      {pricing.unitLabel && (
+                        <div className="text-[11px] text-[#78756E] mt-1">{pricing.unitLabel}</div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Context Window Card */}
+              {specs.contextLength && (
+                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+                  <div className="text-xs text-[#8E8B83] mb-1.5">Контекст</div>
+                  <div className="text-lg sm:text-xl font-bold text-[#FAF8F5] tabular-nums tracking-tight">
+                    {specs.contextLength}
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Release Date Card */}
+              {specs.releaseDate && (
+                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+                  <div className="text-xs text-[#8E8B83] mb-1.5">Реліз</div>
+                  <div className="text-base sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
+                    {specs.releaseDate}
+                  </div>
+                </div>
+              )}
+
+              {/* 5. Knowledge Cutoff Card */}
+              {specs.knowledgeCutoff && (
+                <div className="bg-[#171614] border border-[#2C2A26] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between">
+                  <div className="text-xs text-[#8E8B83] mb-1.5">Поріг знань</div>
+                  <div className="text-base sm:text-lg font-bold text-[#FAF8F5] tabular-nums tracking-tight leading-snug">
+                    {specs.knowledgeCutoff}
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
 
           {/* Technical Spec Hairline List */}

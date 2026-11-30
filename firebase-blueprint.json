@@ -16,7 +16,15 @@
         "name": { "type": "string", "required": true },
         "description": { "type": "string", "required": true },
         "priceInfo": { "type": "string", "required": true },
-        "apiModelId": { "type": "string", "required": true }
+        "shortPriceInfo": { "type": "string", "required": false },
+        "apiModelId": { "type": "string", "required": true },
+        "tier": { "type": "string", "required": false },
+        "modelType": { "type": "string", "required": false },
+        "inputModalities": { "type": "array", "required": false },
+        "outputModalities": { "type": "array", "required": false },
+        "contextLength": { "type": "string", "required": false },
+        "releaseDate": { "type": "string", "required": false },
+        "knowledgeCutoff": { "type": "string", "required": false }
       }
     },
     "Agent": {

@@ -1,5 +1,7 @@
 export type ModelMediaType = 'text' | 'image' | 'video';
 
+export type ModelModality = 'text' | 'image' | 'file' | 'audio' | 'video';
+
 export interface MediaAttachment {
   id: string;
   type: 'image' | 'video';
@@ -27,6 +29,11 @@ export interface AiModel {
   apiModelId: string; // The actual ID to send to the Scout AI API
   tier?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
   modelType?: ModelMediaType;
+  inputModalities?: ModelModality[];
+  outputModalities?: ModelModality[];
+  contextLength?: string;
+  releaseDate?: string;
+  knowledgeCutoff?: string;
 }
 
 export interface Agent {

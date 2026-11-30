@@ -1053,6 +1053,11 @@ export default function App() {
             ? providers.find(p => p.id === selectedModelDetails.providerId) || null
             : null
         }
+        apiMatch={
+          selectedModelDetails
+            ? apiModels.find(am => am.id === selectedModelDetails.apiModelId) || null
+            : null
+        }
         onClose={() => setSelectedModelDetails(null)}
         onStartChat={activateModelForChat}
       />
