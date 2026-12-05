@@ -13,6 +13,7 @@ export interface Message {
   text: string;
   searchQueries?: string[];
   readUrls?: string[];
+  wikipediaQueries?: string[];
   mediaItems?: MediaAttachment[];
 }
 
@@ -30,10 +31,12 @@ export interface ChatRequestOptions {
   systemPrompt?: string;
   webSearchEnabled?: boolean;
   webReaderEnabled?: boolean;
+  wikipediaEnabled?: boolean;
   searchUrl?: string;
   onStatusChange?: (status: string | null) => void;
   onSearchQueries?: (queries: string[]) => void;
   onReadUrls?: (urls: string[]) => void;
+  onWikipediaQueries?: (queries: string[]) => void;
 }
 
 export const WEB_SEARCH_TOOL = {
@@ -68,6 +71,28 @@ export const READ_WEBPAGE_TOOL = {
         }
       },
       required: ['url']
+    }
+  }
+};
+
+export const SEARCH_WIKIPEDIA_TOOL = {
+  type: 'function' as const,
+  function: {
+    name: 'search_wikipedia',
+    description: 'Шукає статті у Вікіпедії та повертає їхній короткий текстовий зміст. Використовуй для перевірки фактів, енциклопедичних довідок, біографій, історичних подій, термінів та географії.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Пошуковий запит або назва статті'
+        },
+        lang: {
+          type: 'string',
+          description: 'Код мови Вікіпедії (наприклад, "uk" або "en"), за замовчуванням "uk"'
+        }
+      },
+      required: ['query']
     }
   }
 };
@@ -843,6 +868,105 @@ export async function executeReadWebpage(
   }
 }
 
+function normalizeWikiLang(rawLang?: string): string {
+  const cleaned = String(rawLang || '').trim().toLowerCase();
+  if (!cleaned) return 'uk';
+  if (cleaned === 'ua' || cleaned === 'ukr' || cleaned === 'ukrainian') return 'uk';
+  if (cleaned === 'eng' || cleaned === 'english') return 'en';
+  if (/^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/.test(cleaned)) {
+    return cleaned;
+  }
+  return 'uk';
+}
+
+const MAX_WIKI_EXTRACT_CHARS = 2600;
+
+/**
+ * Queries the official MediaWiki Action API directly from the browser/TMA (CORS enabled via origin=*),
+ * returning the top 3 matching articles with clean intro extracts and direct curid links.
+ */
+export async function executeWikipediaSearch(
+  rawQuery: string,
+  rawLang?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const cleanQuery = (rawQuery || '').trim();
+  if (!cleanQuery) {
+    return 'Помилка: пошуковий запит для Вікіпедії не може бути порожнім.';
+  }
+
+  const safeLang = normalizeWikiLang(rawLang);
+  const endpoint =
+    `https://${safeLang}.wikipedia.org/w/api.php` +
+    `?action=query&generator=search&gsrsearch=${encodeURIComponent(cleanQuery)}` +
+    `&gsrlimit=3&prop=extracts&exintro=1&explaintext=1&format=json&origin=*`;
+
+  const { signal: fetchSignal, cleanup } = createFetchSignal(15000, signal);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json'
+      },
+      signal: fetchSignal
+    });
+
+    if (!res.ok) {
+      return `Помилка звернення до API Вікіпедії (${safeLang}.wikipedia.org): HTTP ${res.status}.`;
+    }
+
+    let data: any;
+    try {
+      data = await res.json();
+    } catch {
+      return 'Помилка: не вдалося розпізнати JSON-відповідь від Вікіпедії.';
+    }
+
+    if (data?.error?.info) {
+      return `Помилка API Вікіпедії: ${String(data.error.info)}`;
+    }
+
+    const pagesObj = data?.query?.pages;
+    if (!pagesObj || typeof pagesObj !== 'object' || Object.keys(pagesObj).length === 0) {
+      return 'За цим запитом у Вікіпедії статей не знайдено';
+    }
+
+    const pages = Object.values(pagesObj)
+      .filter((p: any) => p && (p.title || p.extract))
+      .sort((a: any, b: any) => (Number(a.index) || 999) - (Number(b.index) || 999));
+
+    if (pages.length === 0) {
+      return 'За цим запитом у Вікіпедії статей не знайдено';
+    }
+
+    const formattedArticles = pages.map((page: any, idx: number) => {
+      const title = String(page.title || 'Без назви').trim();
+      const rawExtract = String(page.extract || '').trim();
+      const extract = rawExtract
+        ? rawExtract.length > MAX_WIKI_EXTRACT_CHARS
+          ? `${rawExtract.slice(0, MAX_WIKI_EXTRACT_CHARS).trim()}…`
+          : rawExtract
+        : 'Короткий текстовий вступ до цієї статті відсутній.';
+      const pageUrl = page.pageid
+        ? `https://${safeLang}.wikipedia.org/?curid=${page.pageid}`
+        : `https://${safeLang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
+
+      return `${idx + 1}. ${title}\n${extract}\nПосилання: ${pageUrl}`;
+    });
+
+    return `Результати пошуку у Вікіпедії (${safeLang}) за запитом «${cleanQuery}»:\n\n${formattedArticles.join('\n\n---\n\n')}`;
+  } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
+    const reason = err?.message || 'мережева помилка при зверненні до Вікіпедії';
+    return `Помилка: не вдалося виконати пошук у Вікіпедії (${reason}).`;
+  } finally {
+    cleanup();
+  }
+}
+
 function buildInitialApiMessages(
   history: Message[],
   prompt: string,
@@ -856,7 +980,12 @@ function buildInitialApiMessages(
     systemParts.push(options.systemPrompt.trim());
   }
 
-  if (options?.webSearchEnabled || options?.webReaderEnabled || (options?.systemPrompt && options.systemPrompt.trim())) {
+  if (
+    options?.webSearchEnabled ||
+    options?.webReaderEnabled ||
+    options?.wikipediaEnabled ||
+    (options?.systemPrompt && options.systemPrompt.trim())
+  ) {
     const { kyivDateTime, isoDate, year } = getCurrentDateTimeContext();
     let contextBlock = `[Системний контекст актуальності]\nПоточна дата та час (Київ): ${kyivDateTime} (ISO: ${isoDate}).`;
     if (options?.webSearchEnabled && options?.webReaderEnabled) {
@@ -877,6 +1006,12 @@ function buildInitialApiMessages(
         `\nУ тебе активний інструмент читання веб-сторінок \`read_webpage\`.` +
         `\n- Викликай \`read_webpage(url)\`, коли користувач надає посилання або просить прочитати чи переказати вміст веб-сторінки.` +
         `\n- Якщо \`read_webpage\` повернув повідомлення про помилку, чесно повідом користувача, що сторінку не вдалося прочитати, і не вигадуй її вміст.`;
+    }
+    if (options?.wikipediaEnabled) {
+      contextBlock +=
+        `\nУ тебе активний інструмент пошуку у Вікіпедії \`search_wikipedia(query, lang?)\`.` +
+        `\n- Використовуй \`search_wikipedia\` для перевірки фактів, енциклопедичних довідок, біографій, історичних подій, наукових термінів та географії.` +
+        `\n- За замовчуванням вказуй \`lang: "uk"\` (або \`"en"\` для міжнародних тем, якщо в українській Вікіпедії бракує статті).`;
     }
     systemParts.push(contextBlock);
   }
@@ -970,10 +1105,34 @@ function parseToolUrl(rawArgs: string): string {
   }
 }
 
+function parseWikipediaArgs(rawArgs: string): { query: string; lang: string } {
+  try {
+    const parsed = JSON.parse(rawArgs || '{}');
+    const query =
+      typeof parsed.query === 'string'
+        ? parsed.query
+        : typeof parsed.q === 'string'
+        ? parsed.q
+        : typeof parsed.title === 'string'
+        ? parsed.title
+        : String(Object.values(parsed)[0] || '');
+    const lang = typeof parsed.lang === 'string' ? parsed.lang : 'uk';
+    return { query, lang };
+  } catch {
+    const queryMatch = (rawArgs || '').match(/"(?:query|q|title)"\s*:\s*"([^"]+)"/);
+    const langMatch = (rawArgs || '').match(/"lang"\s*:\s*"([^"]+)"/);
+    return {
+      query: queryMatch?.[1] || (rawArgs || '').trim(),
+      lang: langMatch?.[1] || 'uk',
+    };
+  }
+}
+
 function getEnabledTools(options?: ChatRequestOptions): any[] {
   const tools: any[] = [];
   if (options?.webSearchEnabled) tools.push(WEB_SEARCH_TOOL);
   if (options?.webReaderEnabled) tools.push(READ_WEBPAGE_TOOL);
+  if (options?.wikipediaEnabled) tools.push(SEARCH_WIKIPEDIA_TOOL);
   return tools;
 }
 
@@ -1049,6 +1208,7 @@ export async function streamChatResponse(
   const roundMessages: any[] = buildInitialApiMessages(history, prompt, options);
   const executedQueries: string[] = [];
   const executedReadUrls: string[] = [];
+  const executedWikiQueries: string[] = [];
   const activeTools = getEnabledTools(options);
 
   const MAX_TOOL_ROUNDS = 5;
@@ -1306,6 +1466,23 @@ export async function streamChatResponse(
               name: tc.function.name,
               content: pageContent
             });
+          } else if (tc.function.name === 'search_wikipedia') {
+            const { query: wikiQuery, lang: wikiLang } = parseWikipediaArgs(tc.function.arguments);
+            options?.onStatusChange?.(`Пошук у Вікіпедії: «${wikiQuery || '...'}»`);
+
+            if (wikiQuery && !executedWikiQueries.includes(wikiQuery)) {
+              executedWikiQueries.push(wikiQuery);
+              options?.onWikipediaQueries?.([...executedWikiQueries]);
+            }
+
+            const wikiResult = await executeWikipediaSearch(wikiQuery, wikiLang, signal);
+
+            roundMessages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.function.name,
+              content: wikiResult
+            });
           } else {
             roundMessages.push({
               role: 'tool',
@@ -1372,6 +1549,7 @@ export async function generateChatResponse(
   const workingMessages: any[] = buildInitialApiMessages(history, prompt, options);
   const executedQueries: string[] = [];
   const executedReadUrls: string[] = [];
+  const executedWikiQueries: string[] = [];
   const activeTools = getEnabledTools(options);
   const MAX_TOOL_ROUNDS = 5;
 
@@ -1449,6 +1627,23 @@ export async function generateChatResponse(
             tool_call_id: tc.id,
             name: tc.function.name,
             content: pageContent
+          });
+        } else if (tc.function?.name === 'search_wikipedia') {
+          const { query: wikiQuery, lang: wikiLang } = parseWikipediaArgs(tc.function.arguments || '{}');
+          options?.onStatusChange?.(`Пошук у Вікіпедії: «${wikiQuery || '...'}»`);
+
+          if (wikiQuery && !executedWikiQueries.includes(wikiQuery)) {
+            executedWikiQueries.push(wikiQuery);
+            options?.onWikipediaQueries?.([...executedWikiQueries]);
+          }
+
+          const wikiResult = await executeWikipediaSearch(wikiQuery, wikiLang);
+
+          workingMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: wikiResult
           });
         } else {
           workingMessages.push({

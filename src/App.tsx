@@ -3,7 +3,7 @@ import {
   Menu, Settings, MessageSquare, ChevronLeft, Shield, Key, Search,
   Plus, Layers, Cpu, Sparkles, X, Filter, SlidersHorizontal, ArrowRight,
   Wallet, Mail, Gift, CreditCard, Trash2, Bot, Globe, FileText, RefreshCw,
-  Home, ChevronRight, Image as ImageIcon, Film
+  Home, ChevronRight, Image as ImageIcon, Film, BookOpen
 } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -862,6 +862,12 @@ export default function App() {
                                     <span>Reader</span>
                                   </span>
                                 )}
+                                {agent.wikipediaEnabled && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-950/60 border border-indigo-800/40 text-[10px] font-semibold text-indigo-300">
+                                    <BookOpen size={10} />
+                                    <span>Wiki</span>
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -876,13 +882,15 @@ export default function App() {
                                 ? 'Генерація відео'
                                 : agentMediaType === 'image'
                                 ? 'Генерація зображень'
-                                : agent.webSearchEnabled && agent.webReaderEnabled
-                                ? 'Веб-пошук і читання сторінок'
-                                : agent.webSearchEnabled
-                                ? 'Підтримує веб-пошук'
-                                : agent.webReaderEnabled
-                                ? 'Читання веб-сторінок'
-                                : 'Системні інструкції'}
+                                : (() => {
+                                    const activeToolsLabels: string[] = [];
+                                    if (agent.webSearchEnabled) activeToolsLabels.push('Веб-пошук');
+                                    if (agent.webReaderEnabled) activeToolsLabels.push('Читання сторінок');
+                                    if (agent.wikipediaEnabled) activeToolsLabels.push('Вікіпедія');
+                                    return activeToolsLabels.length > 0
+                                      ? activeToolsLabels.join(' · ')
+                                      : 'Системні інструкції';
+                                  })()}
                             </span>
                             <span className="text-[#CC785C] font-semibold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
                               <span>Відкрити чат</span>

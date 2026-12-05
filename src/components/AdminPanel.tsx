@@ -29,7 +29,7 @@ import {
   UserCheck, ArrowUpRight, Copy, Ban, Unlock, ChevronLeft,
   ChevronsLeft, ChevronsRight, Info, CreditCard, Gift, Send,
   ExternalLink, FileText, Image as ImageIcon, CheckCircle, XCircle,
-  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic
+  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen
 } from 'lucide-react';
 import { resolveColorToHex, COLOR_PRESETS, ColorPreset, resizeImageFile, getTierClasses } from '../lib/utils';
 
@@ -1978,6 +1978,12 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
                                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-950/60 text-sky-300 border border-sky-800/50">
                                         <FileText size={10} />
                                         Читання сторінок
+                                      </span>
+                                    )}
+                                    {agent.wikipediaEnabled && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/50">
+                                        <BookOpen size={10} />
+                                        Вікіпедія
                                       </span>
                                     )}
                                   </div>
@@ -5024,6 +5030,7 @@ function AgentFormModal({
   );
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(agent?.webSearchEnabled ?? false);
   const [webReaderEnabled, setWebReaderEnabled] = useState<boolean>(agent?.webReaderEnabled ?? false);
+  const [wikipediaEnabled, setWikipediaEnabled] = useState<boolean>(agent?.wikipediaEnabled ?? false);
   const [searchUrl, setSearchUrl] = useState<string>(agent?.searchUrl || DEFAULT_AGENT_SEARCH_URL);
   const [color, setColor] = useState<string>(agent?.color || '#CC785C');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -5043,6 +5050,7 @@ function AgentFormModal({
         modelId: modelId.trim(),
         webSearchEnabled,
         webReaderEnabled,
+        wikipediaEnabled,
         searchUrl: (searchUrl || DEFAULT_AGENT_SEARCH_URL).trim(),
         color
       });
@@ -5302,6 +5310,38 @@ function AgentFormModal({
               <span
                 className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
                   webReaderEnabled ? 'translate-x-6' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="border-t border-[#2E2C27] pt-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                wikipediaEnabled ? 'bg-indigo-950/70 text-indigo-400 border border-indigo-800/50' : 'bg-[#262522] text-[#7E7B74]'
+              }`}>
+                <BookOpen size={18} />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-[#ECE8E1]">Пошук у Вікіпедії</div>
+                <div className="text-[11px] text-[#8E8B83]">
+                  Додає інструмент <code className="text-indigo-300">search_wikipedia(query)</code> через MediaWiki API
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={wikipediaEnabled}
+              onClick={() => setWikipediaEnabled(!wikipediaEnabled)}
+              className={`w-12 h-6.5 rounded-full transition-colors relative shrink-0 ${
+                wikipediaEnabled ? 'bg-indigo-500' : 'bg-[#3C3934]'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
+                  wikipediaEnabled ? 'translate-x-6' : 'translate-x-0.5'
                 }`}
               />
             </button>

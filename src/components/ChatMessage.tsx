@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import {
   Copy, Check, Share2, Volume2, ThumbsUp, ThumbsDown, RotateCcw,
   AlertTriangle, Globe, FileText, Download, Maximize2, X, Film,
-  Image as ImageIcon, AlertCircle
+  Image as ImageIcon, AlertCircle, BookOpen
 } from 'lucide-react';
 import { Message } from '../lib/api';
 import { MediaAttachment } from '../types';
@@ -257,6 +257,9 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
     if (status.toLowerCase().includes('зображен') || status.toLowerCase().includes('фото')) {
       return <ImageIcon size={15} className="text-[#CC785C] animate-pulse shrink-0" />;
     }
+    if (status.startsWith('Пошук у Вікіпедії')) {
+      return <BookOpen size={15} className="text-indigo-400 animate-pulse shrink-0" />;
+    }
     if (status.startsWith('Читаю сторінку')) {
       return <FileText size={15} className="text-sky-400 animate-pulse shrink-0" />;
     }
@@ -274,7 +277,9 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
         className={`pr-2 pl-0.5 ${isTyping && !hasMedia ? 'cursor-pointer' : ''}`}
         title={isTyping && !hasMedia ? "Натисніть щоб показати текст одразу" : undefined}
       >
-        {((message.searchQueries && message.searchQueries.length > 0) || (message.readUrls && message.readUrls.length > 0)) && (
+        {((message.searchQueries && message.searchQueries.length > 0) ||
+          (message.readUrls && message.readUrls.length > 0) ||
+          (message.wikipediaQueries && message.wikipediaQueries.length > 0)) && (
           <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
             {message.searchQueries?.map((q, idx) => (
               <span
@@ -302,6 +307,15 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
                 </span>
               );
             })}
+            {message.wikipediaQueries?.map((q, idx) => (
+              <span
+                key={`wiki-${idx}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#21202B] border border-[#38364F] text-[11px] font-medium text-[#C9C6EC]"
+              >
+                <BookOpen size={11} className="text-indigo-400 shrink-0" />
+                <span>Вікіпедія: «{q}»</span>
+              </span>
+            ))}
           </div>
         )}
 
@@ -461,6 +475,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
   prev.message.text === next.message.text &&
   prev.message.searchQueries === next.message.searchQueries &&
   prev.message.readUrls === next.message.readUrls &&
+  prev.message.wikipediaQueries === next.message.wikipediaQueries &&
   prev.message.mediaItems === next.message.mediaItems &&
   prev.isLast === next.isLast &&
   prev.isTyping === next.isTyping &&

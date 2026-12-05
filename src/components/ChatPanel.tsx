@@ -454,6 +454,7 @@ export function ChatPanel({
     const startTime = Date.now();
     let latestSearchQueries: string[] = [];
     let latestReadUrls: string[] = [];
+    let latestWikiQueries: string[] = [];
     setToolStatus(null);
 
     try {
@@ -498,6 +499,7 @@ export function ChatPanel({
                 systemPrompt: activeAgent.systemPrompt,
                 webSearchEnabled: activeAgent.webSearchEnabled,
                 webReaderEnabled: !!activeAgent.webReaderEnabled,
+                wikipediaEnabled: !!activeAgent.wikipediaEnabled,
                 searchUrl: activeAgent.searchUrl,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -507,6 +509,10 @@ export function ChatPanel({
                 onReadUrls: (urls) => {
                   latestReadUrls = urls;
                   setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, readUrls: urls } : m));
+                },
+                onWikipediaQueries: (queries) => {
+                  latestWikiQueries = queries;
+                  setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, wikipediaQueries: queries } : m));
                 }
               }
             : undefined
@@ -520,7 +526,8 @@ export function ChatPanel({
           role: 'model',
           text: streamTargetRef.current,
           ...(latestSearchQueries.length > 0 ? { searchQueries: latestSearchQueries } : {}),
-          ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {})
+          ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {}),
+          ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {})
         };
       }
 
@@ -625,6 +632,7 @@ export function ChatPanel({
     const startTime = Date.now();
     let latestSearchQueries: string[] = [];
     let latestReadUrls: string[] = [];
+    let latestWikiQueries: string[] = [];
     setToolStatus(null);
 
     try {
@@ -668,6 +676,7 @@ export function ChatPanel({
                 systemPrompt: activeAgent.systemPrompt,
                 webSearchEnabled: activeAgent.webSearchEnabled,
                 webReaderEnabled: !!activeAgent.webReaderEnabled,
+                wikipediaEnabled: !!activeAgent.wikipediaEnabled,
                 searchUrl: activeAgent.searchUrl,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -677,6 +686,10 @@ export function ChatPanel({
                 onReadUrls: (urls) => {
                   latestReadUrls = urls;
                   setMessages(prev => prev.map(m => m.id === modelId ? { ...m, readUrls: urls } : m));
+                },
+                onWikipediaQueries: (queries) => {
+                  latestWikiQueries = queries;
+                  setMessages(prev => prev.map(m => m.id === modelId ? { ...m, wikipediaQueries: queries } : m));
                 }
               }
             : undefined
@@ -690,7 +703,8 @@ export function ChatPanel({
           role: 'model',
           text: streamTargetRef.current,
           ...(latestSearchQueries.length > 0 ? { searchQueries: latestSearchQueries } : {}),
-          ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {})
+          ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {}),
+          ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {})
         };
       }
 
