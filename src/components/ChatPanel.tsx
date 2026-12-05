@@ -456,6 +456,7 @@ export function ChatPanel({
     let latestReadUrls: string[] = [];
     let latestWikiQueries: string[] = [];
     let latestCalculations: string[] = [];
+    let latestYoutubeUrls: string[] = [];
     setToolStatus(null);
 
     try {
@@ -502,6 +503,7 @@ export function ChatPanel({
                 webReaderEnabled: !!activeAgent.webReaderEnabled,
                 wikipediaEnabled: !!activeAgent.wikipediaEnabled,
                 calculatorEnabled: !!activeAgent.calculatorEnabled,
+                youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -519,6 +521,10 @@ export function ChatPanel({
                 onCalculations: (items) => {
                   latestCalculations = items;
                   setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, calculations: items } : m));
+                },
+                onYoutubeUrls: (urls) => {
+                  latestYoutubeUrls = urls;
+                  setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
             : undefined
@@ -534,7 +540,8 @@ export function ChatPanel({
           ...(latestSearchQueries.length > 0 ? { searchQueries: latestSearchQueries } : {}),
           ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {}),
           ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {}),
-          ...(latestCalculations.length > 0 ? { calculations: latestCalculations } : {})
+          ...(latestCalculations.length > 0 ? { calculations: latestCalculations } : {}),
+          ...(latestYoutubeUrls.length > 0 ? { youtubeUrls: latestYoutubeUrls } : {})
         };
       }
 
@@ -641,6 +648,7 @@ export function ChatPanel({
     let latestReadUrls: string[] = [];
     let latestWikiQueries: string[] = [];
     let latestCalculations: string[] = [];
+    let latestYoutubeUrls: string[] = [];
     setToolStatus(null);
 
     try {
@@ -686,6 +694,7 @@ export function ChatPanel({
                 webReaderEnabled: !!activeAgent.webReaderEnabled,
                 wikipediaEnabled: !!activeAgent.wikipediaEnabled,
                 calculatorEnabled: !!activeAgent.calculatorEnabled,
+                youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -703,6 +712,10 @@ export function ChatPanel({
                 onCalculations: (items) => {
                   latestCalculations = items;
                   setMessages(prev => prev.map(m => m.id === modelId ? { ...m, calculations: items } : m));
+                },
+                onYoutubeUrls: (urls) => {
+                  latestYoutubeUrls = urls;
+                  setMessages(prev => prev.map(m => m.id === modelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
             : undefined
@@ -718,7 +731,8 @@ export function ChatPanel({
           ...(latestSearchQueries.length > 0 ? { searchQueries: latestSearchQueries } : {}),
           ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {}),
           ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {}),
-          ...(latestCalculations.length > 0 ? { calculations: latestCalculations } : {})
+          ...(latestCalculations.length > 0 ? { calculations: latestCalculations } : {}),
+          ...(latestYoutubeUrls.length > 0 ? { youtubeUrls: latestYoutubeUrls } : {})
         };
       }
 

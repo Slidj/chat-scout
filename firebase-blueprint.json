@@ -38,6 +38,7 @@
         "webReaderEnabled": { "type": "boolean", "required": false },
         "wikipediaEnabled": { "type": "boolean", "required": false },
         "calculatorEnabled": { "type": "boolean", "required": false },
+        "youtubeReaderEnabled": { "type": "boolean", "required": false },
         "searchUrl": { "type": "string", "required": true }
       }
     }

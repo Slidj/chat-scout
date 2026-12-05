@@ -15,6 +15,7 @@ export interface Message {
   readUrls?: string[];
   wikipediaQueries?: string[];
   calculations?: string[];
+  youtubeUrls?: string[];
   mediaItems?: MediaAttachment[];
 }
 
@@ -34,12 +35,14 @@ export interface ChatRequestOptions {
   webReaderEnabled?: boolean;
   wikipediaEnabled?: boolean;
   calculatorEnabled?: boolean;
+  youtubeReaderEnabled?: boolean;
   searchUrl?: string;
   onStatusChange?: (status: string | null) => void;
   onSearchQueries?: (queries: string[]) => void;
   onReadUrls?: (urls: string[]) => void;
   onWikipediaQueries?: (queries: string[]) => void;
   onCalculations?: (items: string[]) => void;
+  onYoutubeUrls?: (urls: string[]) => void;
 }
 
 export const WEB_SEARCH_TOOL = {
@@ -118,6 +121,24 @@ export const CALCULATE_JS_TOOL = {
         }
       },
       required: ['expression']
+    }
+  }
+};
+
+export const READ_YOUTUBE_TOOL = {
+  type: 'function' as const,
+  function: {
+    name: 'read_youtube',
+    description: 'Отримує назву, опис та текстовий зміст/субтитри відео з YouTube за посиланням. Використовуй завжди, коли користувач надсилає посилання на YouTube (youtube.com або youtu.be) і просить зробити конспект, переказ, знайти певний момент або відповісти на питання за змістом відео.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'Повне посилання на YouTube-відео (наприклад, https://www.youtube.com/watch?v=... або https://youtu.be/...)'
+        }
+      },
+      required: ['url']
     }
   }
 };
@@ -893,6 +914,246 @@ export async function executeReadWebpage(
   }
 }
 
+const MAX_YOUTUBE_CHARS = 16500;
+
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  const cleaned = (rawUrl || '')
+    .trim()
+    .replace(/^["'<(\[]+|["'>)\]]+$/g, '');
+  if (!cleaned) return null;
+
+  const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  const host = parsed.hostname.toLowerCase();
+  const isYoutubeHost =
+    host === 'youtu.be' ||
+    host === 'www.youtu.be' ||
+    host === 'youtube.com' ||
+    host.endsWith('.youtube.com') ||
+    host === 'youtube-nocookie.com' ||
+    host.endsWith('.youtube-nocookie.com');
+
+  if (!isYoutubeHost) return null;
+
+  let videoId: string | null = null;
+  const segments = parsed.pathname.split('/').filter(Boolean);
+
+  if (host === 'youtu.be' || host === 'www.youtu.be') {
+    videoId = segments[0] || null;
+  } else {
+    const queryV = parsed.searchParams.get('v');
+    if (queryV) {
+      videoId = queryV;
+    } else if (segments.length >= 2 && ['shorts', 'live', 'embed', 'v'].includes(segments[0].toLowerCase())) {
+      videoId = segments[1];
+    } else if (segments[0]?.toLowerCase() === 'attribution_link') {
+      const innerU = parsed.searchParams.get('u');
+      if (innerU) {
+        return extractYouTubeVideoId(`https://www.youtube.com${innerU.startsWith('/') ? '' : '/'}${innerU}`);
+      }
+    }
+  }
+
+  if (!videoId) return null;
+  const cleanId = videoId.trim();
+  return /^[A-Za-z0-9_-]{6,20}$/.test(cleanId) ? cleanId : null;
+}
+
+function cleanYouTubeJinaMarkdown(rawText: string): { jinaTitle: string; cleanedBody: string } {
+  const titleMatch = rawText.match(/^Title:\s*(.+)$/m);
+  const jinaTitle = titleMatch?.[1]?.trim() || '';
+
+  // Strip Jina metadata prefix headers before cleaning markdown content
+  let body = rawText
+    .replace(/^Title:.*\n?/m, '')
+    .replace(/^URL Source:.*\n?/m, '')
+    .replace(/^Warning:.*\n?/m, '')
+    .replace(/^Markdown Content:\s*/m, '');
+
+  // Strip markdown image tags, empty links, and verbose YouTube tracking/redirect URLs
+  body = body
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[\s*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, href: string) => {
+      const cleanLabel = label.trim();
+      if (!cleanLabel) return '';
+      if (
+        href.includes('youtube.com/redirect') ||
+        href.includes('youtube.com/watch') ||
+        href.includes('accounts.google.com/') ||
+        href.includes('support.google.com/')
+      ) {
+        return cleanLabel;
+      }
+      const cleanHref = href.split(/[?&](?:utm_|srsltid=|pp=)/)[0];
+      return cleanHref.length <= 120 ? `${cleanLabel} (${cleanHref})` : cleanLabel;
+    });
+
+  // Remove common YouTube player/consent boilerplate
+  body = body
+    .replace(/If playback doesn't begin shortly, try restarting your device\./gi, '')
+    .replace(/You're signed out\s*Videos you watch may be added to the TV's watch history[^]*?Cancel Confirm/gi, '')
+    .replace(/Sign in to confirm you[’']?re not a bot\s*This helps protect our community\s*Sign in\s*Learn more/gi, '')
+    .replace(/Tap to unmute2x/gi, '')
+    .replace(/An error occurred while retrieving sharing information\. Please try again later\./gi, '');
+
+  // Jump past top navigation bar / player shell when the main `# Video Title` heading appears later
+  const mainHeadingIdx = body.search(/\n#\s+\S/);
+  if (mainHeadingIdx > 0 && mainHeadingIdx < body.length * 0.55) {
+    body = body.slice(mainHeadingIdx).trim();
+  }
+
+  const normalized = body
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { jinaTitle, cleanedBody: normalized };
+}
+
+/**
+ * Fetches YouTube video metadata (via official keyless oEmbed API) and page content / description / chapters / transcripts
+ * (via Jina Reader) in parallel, returning a clean combined summary capped at MAX_YOUTUBE_CHARS.
+ */
+export async function executeReadYoutube(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const videoId = extractYouTubeVideoId(rawUrl);
+  if (!videoId) {
+    return 'Помилка: некоректне посилання на YouTube-відео. Підтримуються формати youtube.com/watch?v=..., youtu.be/... та youtube.com/shorts/...';
+  }
+
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const jinaEndpoint = `https://r.jina.ai/${canonicalUrl}`;
+  const oembedEndpoint = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+
+  const jinaTimer = createFetchSignal(22000, signal);
+  const oembedTimer = createFetchSignal(10000, signal);
+
+  try {
+    const [jinaOutcome, oembedOutcome] = await Promise.allSettled([
+      fetch(jinaEndpoint, {
+        method: 'GET',
+        headers: {
+          'Accept': 'text/plain',
+          'X-Return-Format': 'markdown'
+        },
+        signal: jinaTimer.signal
+      }).then(async (res) => {
+        const text = await res.text().catch(() => '');
+        return { ok: res.ok, status: res.status, text };
+      }),
+      fetch(oembedEndpoint, {
+        method: 'GET',
+        headers: { 'Accept': 'application/json' },
+        signal: oembedTimer.signal
+      }).then(async (res) => {
+        if (!res.ok) {
+          return { ok: false as const, status: res.status, data: null };
+        }
+        const data = await res.json().catch(() => null);
+        return { ok: true as const, status: res.status, data };
+      })
+    ]);
+
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('Запит скасовано', 'AbortError');
+    }
+
+    let oembedTitle = '';
+    let oembedAuthor = '';
+    let oembedStatus = 0;
+
+    if (oembedOutcome.status === 'fulfilled') {
+      oembedStatus = oembedOutcome.value.status;
+      if (oembedOutcome.value.ok && oembedOutcome.value.data) {
+        oembedTitle = String(oembedOutcome.value.data.title || '').trim();
+        oembedAuthor = String(oembedOutcome.value.data.author_name || '').trim();
+      }
+    }
+
+    let jinaTitle = '';
+    let jinaBody = '';
+    let jinaErrorReason = '';
+
+    if (jinaOutcome.status === 'fulfilled') {
+      const { ok, status, text } = jinaOutcome.value;
+      if (!ok) {
+        jinaErrorReason = `Jina Reader HTTP ${status}`;
+      } else if (!text.trim()) {
+        jinaErrorReason = 'Jina Reader повернув порожню відповідь';
+      } else {
+        const parsed = cleanYouTubeJinaMarkdown(text);
+        jinaTitle = parsed.jinaTitle;
+        jinaBody = parsed.cleanedBody;
+      }
+    } else {
+      jinaErrorReason = jinaOutcome.reason?.message || 'помилка зʼєднання з Jina Reader';
+    }
+
+    const combinedTitle = oembedTitle || jinaTitle;
+    const isUnavailableBody =
+      !oembedTitle &&
+      /(this video isn['’]?t available anymore|video unavailable|private video|this video is private)/i.test(jinaBody);
+
+    if (isUnavailableBody || (!combinedTitle && jinaBody.length < 120)) {
+      const extraStatus =
+        oembedStatus === 404 || oembedStatus === 401 || oembedStatus === 403
+          ? ` (код YouTube oEmbed: ${oembedStatus})`
+          : jinaErrorReason
+          ? ` (${jinaErrorReason})`
+          : '';
+      return `Помилка: не вдалося отримати зміст YouTube-відео ${canonicalUrl}${extraStatus}. Відео може бути приватним, видаленим або тимчасово недоступним.`;
+    }
+
+    const headerLines = [
+      `Назва відео: ${combinedTitle || 'Не вдалося визначити назву'}`,
+      ...(oembedAuthor ? [`Автор / Канал: ${oembedAuthor}`] : []),
+      `Посилання: ${canonicalUrl}`
+    ];
+
+    const header = headerLines.join('\n') + '\n\n';
+    const hasMeaningfulContent = jinaBody.length >= 160;
+
+    if (!hasMeaningfulContent) {
+      return (
+        header +
+        `Примітка: не вдалося витягти повний текстовий опис або субтитри відео${jinaErrorReason ? ` (${jinaErrorReason})` : ''}. ` +
+        `Нижче доступні лише офіційні метадані (назва та автор). Чесно повідом про це користувачу і не вигадуй деталі змісту.`
+      );
+    }
+
+    const contentLabel = 'Зміст сторінки, опис, розділи та коментарі:\n';
+    const availableChars = MAX_YOUTUBE_CHARS - header.length - contentLabel.length;
+
+    if (jinaBody.length > availableChars) {
+      return (
+        `${header}${contentLabel}${jinaBody.slice(0, Math.max(2000, availableChars)).trim()}` +
+        `\n\n[...Текст відео скорочено до ${MAX_YOUTUBE_CHARS} символів для економії контексту...]`
+      );
+    }
+
+    return `${header}${contentLabel}${jinaBody}`;
+  } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
+    const reason = err?.message || 'мережева помилка при читанні YouTube-відео';
+    return `Помилка: не вдалося прочитати YouTube-відео (${reason}).`;
+  } finally {
+    jinaTimer.cleanup();
+    oembedTimer.cleanup();
+  }
+}
+
 function normalizeWikiLang(rawLang?: string): string {
   const cleaned = String(rawLang || '').trim().toLowerCase();
   if (!cleaned) return 'uk';
@@ -1371,6 +1632,7 @@ function buildInitialApiMessages(
     options?.webReaderEnabled ||
     options?.wikipediaEnabled ||
     options?.calculatorEnabled ||
+    options?.youtubeReaderEnabled ||
     (options?.systemPrompt && options.systemPrompt.trim())
   ) {
     const { kyivDateTime, isoDate, year } = getCurrentDateTimeContext();
@@ -1380,7 +1642,7 @@ function buildInitialApiMessages(
         `\nУ тебе активні два інструменти: \`web_search\` (пошук посилань і коротких сніпетів) та \`read_webpage\` (читання повного тексту сторінки за URL).` +
         `\n- Якщо користувач запитує сьогоднішню дату або час — відповідай за вказаною вище датою (${kyivDateTime}).` +
         `\n- Для пошуку фактів, новин, курсів валют чи подій викликай \`web_search\` (формулюй чіткий запит без переліку кількох років на кшталт "2024 2025 2026" — за потреби вказуй лише ${year}).` +
-        `\n- ВАЖЛИВО: \`web_search\` повертає лише короткі уривки (1–2 речення). Якщо користувач просить прочитати новину/статтю/розділ або переказати деталі — НЕ роби повторний \`web_search\` зі словами "details", а виклич \`read_webpage(url)\` для текстової статті з \`results\` (оминай YouTube, Instagram, Facebook та посилання з \`/video/\`).` +
+        `\n- ВАЖЛИВО: \`web_search\` повертає лише короткі уривки (1–2 речення). Якщо користувач просить прочитати новину/статтю/розділ або переказати деталі — НЕ роби повторний \`web_search\` зі словами "details", а виклич \`read_webpage(url)\` для текстової статті з \`results\` (${options?.youtubeReaderEnabled ? 'для YouTube-посилань використовуй `read_youtube(url)`, а ' : 'оминай YouTube, '}оминай Instagram, Facebook та посилання з \`/video/\`).` +
         `\n- Якщо \`read_webpage\` повернув помилку 403/404, спробуй інше посилання з \`results\` або уточни запит у \`web_search\`, щоб знайти відкриту статтю; якщо жодну сторінку прочитати не вдалося, чесно скажи про це і не вигадуй текст.`;
     } else if (options?.webSearchEnabled) {
       contextBlock +=
@@ -1404,6 +1666,12 @@ function buildInitialApiMessages(
       contextBlock +=
         `\nУ тебе активний точний калькулятор / виконавець JS \`calculate_js(expression, description?)\`.` +
         `\n- ОБОВʼЯЗКОВО викликай \`calculate_js\` для будь-яких математичних обчислень, відсотків, податків, бюджетів, дат, конвертацій одиниць чи роботи з масивами чисел замість усного підрахунку, щоб гарантувати 100% точність.`;
+    }
+    if (options?.youtubeReaderEnabled) {
+      contextBlock +=
+        `\nУ тебе активний інструмент аналізу YouTube-відео \`read_youtube(url)\`.` +
+        `\n- Викликай \`read_youtube(url)\` щоразу, коли користувач надсилає посилання на YouTube (youtube.com або youtu.be) і просить зробити конспект, переказ, знайти момент чи відповісти на запитання за змістом відео.` +
+        `\n- Якщо вдалося отримати лише метадані/опис без повних субтитрів — чесно зазнач це користувачу й не вигадуй деталі.`;
     }
     systemParts.push(contextBlock);
   }
@@ -1549,6 +1817,7 @@ function getEnabledTools(options?: ChatRequestOptions): any[] {
   if (options?.webReaderEnabled) tools.push(READ_WEBPAGE_TOOL);
   if (options?.wikipediaEnabled) tools.push(SEARCH_WIKIPEDIA_TOOL);
   if (options?.calculatorEnabled) tools.push(CALCULATE_JS_TOOL);
+  if (options?.youtubeReaderEnabled) tools.push(READ_YOUTUBE_TOOL);
   return tools;
 }
 
@@ -1626,6 +1895,7 @@ export async function streamChatResponse(
   const executedReadUrls: string[] = [];
   const executedWikiQueries: string[] = [];
   const executedCalculations: string[] = [];
+  const executedYoutubeUrls: string[] = [];
   const activeTools = getEnabledTools(options);
 
   const MAX_TOOL_ROUNDS = 5;
@@ -1919,6 +2189,25 @@ export async function streamChatResponse(
               name: tc.function.name,
               content: calcOutput
             });
+          } else if (tc.function.name === 'read_youtube') {
+            const targetUrl = parseToolUrl(tc.function.arguments);
+            options?.onStatusChange?.('Аналізую YouTube-відео...');
+
+            const ytContent = await executeReadYoutube(targetUrl, signal);
+            const normalizedVid = extractYouTubeVideoId(targetUrl);
+            const displayYoutubeUrl = normalizedVid ? `https://youtu.be/${normalizedVid}` : targetUrl;
+
+            if (displayYoutubeUrl && !ytContent.startsWith('Помилка:') && !executedYoutubeUrls.includes(displayYoutubeUrl)) {
+              executedYoutubeUrls.push(displayYoutubeUrl);
+              options?.onYoutubeUrls?.([...executedYoutubeUrls]);
+            }
+
+            roundMessages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.function.name,
+              content: ytContent
+            });
           } else {
             roundMessages.push({
               role: 'tool',
@@ -1987,6 +2276,7 @@ export async function generateChatResponse(
   const executedReadUrls: string[] = [];
   const executedWikiQueries: string[] = [];
   const executedCalculations: string[] = [];
+  const executedYoutubeUrls: string[] = [];
   const activeTools = getEnabledTools(options);
   const MAX_TOOL_ROUNDS = 5;
 
@@ -2100,6 +2390,25 @@ export async function generateChatResponse(
             tool_call_id: tc.id,
             name: tc.function.name,
             content: calcOutput
+          });
+        } else if (tc.function?.name === 'read_youtube') {
+          const targetUrl = parseToolUrl(tc.function.arguments || '{}');
+          options?.onStatusChange?.('Аналізую YouTube-відео...');
+
+          const ytContent = await executeReadYoutube(targetUrl);
+          const normalizedVid = extractYouTubeVideoId(targetUrl);
+          const displayYoutubeUrl = normalizedVid ? `https://youtu.be/${normalizedVid}` : targetUrl;
+
+          if (displayYoutubeUrl && !ytContent.startsWith('Помилка:') && !executedYoutubeUrls.includes(displayYoutubeUrl)) {
+            executedYoutubeUrls.push(displayYoutubeUrl);
+            options?.onYoutubeUrls?.([...executedYoutubeUrls]);
+          }
+
+          workingMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: ytContent
           });
         } else {
           workingMessages.push({

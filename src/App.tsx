@@ -3,7 +3,7 @@ import {
   Menu, Settings, MessageSquare, ChevronLeft, Shield, Key, Search,
   Plus, Layers, Cpu, Sparkles, X, Filter, SlidersHorizontal, ArrowRight,
   Wallet, Mail, Gift, CreditCard, Trash2, Bot, Globe, FileText, RefreshCw,
-  Home, ChevronRight, Image as ImageIcon, Film, BookOpen, Calculator
+  Home, ChevronRight, Image as ImageIcon, Film, BookOpen, Calculator, Youtube
 } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -874,6 +874,12 @@ export default function App() {
                                     <span>JS</span>
                                   </span>
                                 )}
+                                {agent.youtubeReaderEnabled && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/60 border border-rose-800/40 text-[10px] font-semibold text-rose-300">
+                                    <Youtube size={10} />
+                                    <span>YT</span>
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -894,6 +900,7 @@ export default function App() {
                                     if (agent.webReaderEnabled) activeToolsLabels.push('Читання сторінок');
                                     if (agent.wikipediaEnabled) activeToolsLabels.push('Вікіпедія');
                                     if (agent.calculatorEnabled) activeToolsLabels.push('Калькулятор');
+                                    if (agent.youtubeReaderEnabled) activeToolsLabels.push('YouTube');
                                     return activeToolsLabels.length > 0
                                       ? activeToolsLabels.join(' · ')
                                       : 'Системні інструкції';

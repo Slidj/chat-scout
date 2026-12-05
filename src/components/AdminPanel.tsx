@@ -29,7 +29,7 @@ import {
   UserCheck, ArrowUpRight, Copy, Ban, Unlock, ChevronLeft,
   ChevronsLeft, ChevronsRight, Info, CreditCard, Gift, Send,
   ExternalLink, FileText, Image as ImageIcon, CheckCircle, XCircle,
-  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator
+  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator, Youtube
 } from 'lucide-react';
 import { resolveColorToHex, COLOR_PRESETS, ColorPreset, resizeImageFile, getTierClasses } from '../lib/utils';
 
@@ -1990,6 +1990,12 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
                                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/50">
                                         <Calculator size={10} />
                                         Калькулятор / JS
+                                      </span>
+                                    )}
+                                    {agent.youtubeReaderEnabled && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/60 text-rose-300 border border-rose-800/50">
+                                        <Youtube size={10} />
+                                        YouTube
                                       </span>
                                     )}
                                   </div>
@@ -5038,6 +5044,7 @@ function AgentFormModal({
   const [webReaderEnabled, setWebReaderEnabled] = useState<boolean>(agent?.webReaderEnabled ?? false);
   const [wikipediaEnabled, setWikipediaEnabled] = useState<boolean>(agent?.wikipediaEnabled ?? false);
   const [calculatorEnabled, setCalculatorEnabled] = useState<boolean>(agent?.calculatorEnabled ?? false);
+  const [youtubeReaderEnabled, setYoutubeReaderEnabled] = useState<boolean>(agent?.youtubeReaderEnabled ?? false);
   const [searchUrl, setSearchUrl] = useState<string>(agent?.searchUrl || DEFAULT_AGENT_SEARCH_URL);
   const [color, setColor] = useState<string>(agent?.color || '#CC785C');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -5059,6 +5066,7 @@ function AgentFormModal({
         webReaderEnabled,
         wikipediaEnabled,
         calculatorEnabled,
+        youtubeReaderEnabled,
         searchUrl: (searchUrl || DEFAULT_AGENT_SEARCH_URL).trim(),
         color
       });
@@ -5382,6 +5390,38 @@ function AgentFormModal({
               <span
                 className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
                   calculatorEnabled ? 'translate-x-6' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="border-t border-[#2E2C27] pt-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                youtubeReaderEnabled ? 'bg-rose-950/70 text-rose-400 border border-rose-800/50' : 'bg-[#262522] text-[#7E7B74]'
+              }`}>
+                <Youtube size={18} />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-[#ECE8E1]">Читання YouTube-відео</div>
+                <div className="text-[11px] text-[#8E8B83]">
+                  Додає інструмент <code className="text-rose-300">read_youtube(url)</code> для змісту й субтитрів відео
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={youtubeReaderEnabled}
+              onClick={() => setYoutubeReaderEnabled(!youtubeReaderEnabled)}
+              className={`w-12 h-6.5 rounded-full transition-colors relative shrink-0 ${
+                youtubeReaderEnabled ? 'bg-rose-500' : 'bg-[#3C3934]'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
+                  youtubeReaderEnabled ? 'translate-x-6' : 'translate-x-0.5'
                 }`}
               />
             </button>
