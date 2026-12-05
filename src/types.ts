@@ -45,6 +45,7 @@ export interface Agent {
   webSearchEnabled: boolean;
   webReaderEnabled?: boolean;
   wikipediaEnabled?: boolean;
+  calculatorEnabled?: boolean;
   searchUrl: string;
   color?: string;
   createdAt?: string;

@@ -14,6 +14,7 @@ export interface Message {
   searchQueries?: string[];
   readUrls?: string[];
   wikipediaQueries?: string[];
+  calculations?: string[];
   mediaItems?: MediaAttachment[];
 }
 
@@ -32,11 +33,13 @@ export interface ChatRequestOptions {
   webSearchEnabled?: boolean;
   webReaderEnabled?: boolean;
   wikipediaEnabled?: boolean;
+  calculatorEnabled?: boolean;
   searchUrl?: string;
   onStatusChange?: (status: string | null) => void;
   onSearchQueries?: (queries: string[]) => void;
   onReadUrls?: (urls: string[]) => void;
   onWikipediaQueries?: (queries: string[]) => void;
+  onCalculations?: (items: string[]) => void;
 }
 
 export const WEB_SEARCH_TOOL = {
@@ -93,6 +96,28 @@ export const SEARCH_WIKIPEDIA_TOOL = {
         }
       },
       required: ['query']
+    }
+  }
+};
+
+export const CALCULATE_JS_TOOL = {
+  type: 'function' as const,
+  function: {
+    name: 'calculate_js',
+    description: 'Виконує математичні обчислення та невеликі JavaScript-вирази для 100% точності. Використовуй для будь-якої математики, відсотків, податків, розрахунку бюджетів, дат, конвертацій одиниць або обробки масивів чисел замість усного рахунку.',
+    parameters: {
+      type: 'object',
+      properties: {
+        expression: {
+          type: 'string',
+          description: 'Математичний вираз або короткий JS-код/функція (наприклад, "(12500 * 0.18) + 450" або "(() => { const items = [120, 340, 55]; return items.reduce((a, b) => a + b, 0) * 1.2; })()")'
+        },
+        description: {
+          type: 'string',
+          description: 'Короткий опис того, що саме рахується (наприклад, "Розрахунок суми з ПДВ")'
+        }
+      },
+      required: ['expression']
     }
   }
 };
@@ -967,6 +992,367 @@ export async function executeWikipediaSearch(
   }
 }
 
+const DANGEROUS_JS_IDENTIFIERS = [
+  'fetch',
+  'XMLHttpRequest',
+  'localStorage',
+  'sessionStorage',
+  'indexedDB',
+  'cookie',
+  'document',
+  'window',
+  'globalThis',
+  'self',
+  'parent',
+  'top',
+  'frames',
+  'eval',
+  'Function',
+  'AsyncFunction',
+  'GeneratorFunction',
+  'import',
+  'importScripts',
+  'require',
+  'process',
+  'location',
+  'navigator',
+  'history',
+  'WebSocket',
+  'Worker',
+  'SharedWorker',
+  'ServiceWorker',
+  'Blob',
+  'URL',
+  'alert',
+  'confirm',
+  'prompt',
+  'open',
+  'setTimeout',
+  'setInterval',
+  'setImmediate',
+  'clearTimeout',
+  'clearInterval',
+  'constructor',
+  '__proto__',
+  'prototype',
+  'Reflect',
+  'Proxy'
+];
+
+const DANGEROUS_JS_REGEX = new RegExp(`\\b(?:${DANGEROUS_JS_IDENTIFIERS.join('|')})\\b`, 'i');
+
+const CALC_SHADOW_GLOBALS = [
+  'window',
+  'document',
+  'globalThis',
+  'self',
+  'fetch',
+  'XMLHttpRequest',
+  'localStorage',
+  'sessionStorage',
+  'indexedDB',
+  'Function',
+  'importScripts',
+  'process',
+  'navigator',
+  'location',
+  'WebSocket',
+  'Worker',
+  'setTimeout',
+  'setInterval'
+];
+
+function stripQuotedStringLiterals(code: string): string {
+  // Replace single- and double-quoted string contents with empty quotes so benign text labels
+  // (e.g. { label: "document fee" }) don't trigger identifier false positives, while template
+  // literals remain scanned because ${...} executes code.
+  return code
+    .replace(/'(?:\\[\s\S]|[^'\\])*'/g, "''")
+    .replace(/"(?:\\[\s\S]|[^"\\])*"/g, '""');
+}
+
+function normalizeCalcNumber(num: number): number {
+  if (Object.is(num, -0) || num === 0) return 0;
+  if (Number.isInteger(num) && Math.abs(num) <= Number.MAX_SAFE_INTEGER) {
+    return num;
+  }
+  return Number(num.toPrecision(12));
+}
+
+function normalizeCalcValue(value: any, depth = 0): any {
+  if (depth > 8) return '[Глибина обʼєкта обмежена]';
+  if (typeof value === 'number') {
+    return normalizeCalcNumber(value);
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeCalcValue(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = normalizeCalcValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function formatCalcResult(value: any): string {
+  if (value === undefined) {
+    return 'undefined (вираз нічого не повернув; використайте return або чистий вираз)';
+  }
+  if (value === null) {
+    return 'null';
+  }
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) {
+      return 'Помилка обчислення: результат не є числом (NaN).';
+    }
+    if (!Number.isFinite(value)) {
+      return 'Помилка обчислення: результат виходить за межі скінченного числа (Infinity).';
+    }
+    return String(normalizeCalcNumber(value));
+  }
+  if (typeof value === 'bigint' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 'Помилка: некоректна дата (Invalid Date).' : value.toISOString();
+  }
+  try {
+    const normalized = normalizeCalcValue(value);
+    const json = JSON.stringify(normalized, null, 2);
+    if (!json) return String(value);
+    return json.length > 8000 ? `${json.slice(0, 8000)}\n...[результат скорочено]` : json;
+  } catch {
+    return String(value);
+  }
+}
+
+function buildExecutableFunctionBody(rawExpression: string): { body: string; error?: string } {
+  const expr = rawExpression.trim();
+
+  // 1. Try compiling directly as a JS expression (handles math, expressions, and IIFEs with internal `return`)
+  try {
+    new Function(...CALC_SHADOW_GLOBALS, `'use strict'; return (\n${expr}\n);`);
+    return { body: `'use strict';\nreturn (\n${expr}\n);` };
+  } catch {
+    // 2. Fallback: compile as a block/statements body (handles `const a = 5; return a * 2;`)
+    try {
+      new Function(...CALC_SHADOW_GLOBALS, `'use strict';\n${expr}`);
+      return { body: `'use strict';\n${expr}` };
+    } catch (syntaxErr: any) {
+      return {
+        body: '',
+        error: `Синтаксична помилка у JS-виразі: ${syntaxErr?.message || 'некоректний синтаксис'}`
+      };
+    }
+  }
+}
+
+function instrumentLoopGuards(body: string): string {
+  const cleanBody = body.replace(/^['"]use strict['"];\s*\n?/, '');
+  const preamble =
+    `'use strict';\n` +
+    `const __calcStart = Date.now();\n` +
+    `let __calcOps = 0;\n` +
+    `const __tick = () => {\n` +
+    `  if (++__calcOps > 250000 || Date.now() - __calcStart > 1000) {\n` +
+    `    throw new Error('Перевищено ліміт ітерацій або часу виконання (захист від зависання)');\n` +
+    `  }\n` +
+    `};\n`;
+
+  // Inject __tick() into braced loops (for / while / do) to stop runaway loops synchronously
+  const guarded = cleanBody
+    .replace(/\b(for|while)\s*\(([^()]*|\([^()]*\))*\)\s*\{/g, (m) => `${m} __tick();`)
+    .replace(/\bdo\s*\{/g, 'do { __tick();');
+
+  return preamble + guarded;
+}
+
+async function runBodyInWorkerWithTimeout(
+  executableBody: string,
+  timeoutMs = 1500,
+  signal?: AbortSignal
+): Promise<{ handled: boolean; value?: any; error?: string }> {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return { handled: false };
+  }
+
+  let workerUrl = '';
+  let worker: Worker | null = null;
+
+  try {
+    const workerCode = `
+      self.onmessage = function(e) {
+        try {
+          var body = e.data.body;
+          var shadows = e.data.shadows;
+          var fn = new Function(...shadows, body);
+          var result = fn();
+          if (typeof result === 'number') {
+            if (Number.isNaN(result)) {
+              self.postMessage({ ok: false, error: 'Результат не є числом (NaN).' });
+              return;
+            }
+            if (!Number.isFinite(result)) {
+              self.postMessage({ ok: false, error: 'Результат виходить за межі скінченного числа (Infinity).' });
+              return;
+            }
+          }
+          self.postMessage({ ok: true, result: result });
+        } catch (err) {
+          self.postMessage({ ok: false, error: (err && err.message) ? err.message : String(err) });
+        }
+      };
+    `;
+    const blob = new Blob([workerCode], { type: 'application/javascript' });
+    workerUrl = URL.createObjectURL(blob);
+    worker = new Worker(workerUrl);
+  } catch {
+    if (workerUrl) URL.revokeObjectURL(workerUrl);
+    return { handled: false };
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (worker) {
+        try {
+          worker.terminate();
+        } catch {}
+      }
+      if (workerUrl) {
+        try {
+          URL.revokeObjectURL(workerUrl);
+        } catch {}
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(signal?.reason || new DOMException('Обчислення скасовано', 'AbortError'));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({
+        handled: true,
+        error: 'Перевищено ліміт часу виконання (1.5 с) — можливий нескінченний цикл або надто важке обчислення.'
+      });
+    }, timeoutMs);
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    worker!.onmessage = (evt: MessageEvent) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (evt.data?.ok) {
+        resolve({ handled: true, value: evt.data.result });
+      } else {
+        resolve({ handled: true, error: evt.data?.error || 'Невідома помилка виконання' });
+      }
+    };
+
+    worker!.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      // Fall back to main-thread loop-guarded execution if CSP blocks Blob Worker execution
+      resolve({ handled: false });
+    };
+
+    worker!.postMessage({ body: executableBody, shadows: CALC_SHADOW_GLOBALS });
+  });
+}
+
+/**
+ * Safely evaluates math expressions and small JavaScript calculations locally in the client/TMA.
+ * Enforces dangerous API blocklists, global shadowing, loop/timeout guards, and IEEE-754 number formatting.
+ */
+export async function executeCalculateJs(
+  rawExpression: string,
+  description?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const expr = (rawExpression || '').trim();
+  if (!expr) {
+    return 'Помилка: вираз для обчислення порожній.';
+  }
+  if (expr.length > 4000) {
+    return 'Помилка: вираз перевищує максимальну довжину (4000 символів).';
+  }
+
+  // Block dangerous browser/Node globals and dynamic imports
+  const stripped = stripQuotedStringLiterals(expr);
+  const matchedDanger = stripped.match(DANGEROUS_JS_REGEX);
+  if (matchedDanger) {
+    return `Помилка безпеки: заборонена конструкція або ідентифікатор «${matchedDanger[0]}» в обчислювальному виразі.`;
+  }
+  if (/\bimport\s*\(/.test(expr)) {
+    return 'Помилка безпеки: динамічний import() заборонено.';
+  }
+  if (/\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}/.test(stripped)) {
+    return 'Помилка безпеки: екрановані escape-послідовності в ідентифікаторах заборонені.';
+  }
+
+  const compiled = buildExecutableFunctionBody(expr);
+  if (compiled.error) {
+    return compiled.error;
+  }
+
+  const guardedBody = instrumentLoopGuards(compiled.body);
+
+  try {
+    // 1. Prefer isolated Blob Web Worker with hard 1.5s termination timeout in browser/TMA
+    const workerOutcome = await runBodyInWorkerWithTimeout(guardedBody, 1500, signal);
+    if (workerOutcome.handled) {
+      if (workerOutcome.error) {
+        return `Помилка виконання: ${workerOutcome.error}`;
+      }
+      const formatted = formatCalcResult(workerOutcome.value);
+      if (formatted.startsWith('Помилка')) return formatted;
+      return description?.trim()
+        ? `${description.trim()}: ${formatted}`
+        : formatted;
+    }
+
+    // 2. Fallback: synchronous loop-guarded `new Function(...)` with shadowed globals
+    const fn = new Function(...CALC_SHADOW_GLOBALS, guardedBody);
+    const result = fn();
+    const formatted = formatCalcResult(result);
+    if (formatted.startsWith('Помилка')) return formatted;
+    return description?.trim()
+      ? `${description.trim()}: ${formatted}`
+      : formatted;
+  } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
+    return `Помилка виконання: ${err?.message || 'не вдалося обчислити вираз'}`;
+  }
+}
+
 function buildInitialApiMessages(
   history: Message[],
   prompt: string,
@@ -984,6 +1370,7 @@ function buildInitialApiMessages(
     options?.webSearchEnabled ||
     options?.webReaderEnabled ||
     options?.wikipediaEnabled ||
+    options?.calculatorEnabled ||
     (options?.systemPrompt && options.systemPrompt.trim())
   ) {
     const { kyivDateTime, isoDate, year } = getCurrentDateTimeContext();
@@ -1012,6 +1399,11 @@ function buildInitialApiMessages(
         `\nУ тебе активний інструмент пошуку у Вікіпедії \`search_wikipedia(query, lang?)\`.` +
         `\n- Використовуй \`search_wikipedia\` для перевірки фактів, енциклопедичних довідок, біографій, історичних подій, наукових термінів та географії.` +
         `\n- За замовчуванням вказуй \`lang: "uk"\` (або \`"en"\` для міжнародних тем, якщо в українській Вікіпедії бракує статті).`;
+    }
+    if (options?.calculatorEnabled) {
+      contextBlock +=
+        `\nУ тебе активний точний калькулятор / виконавець JS \`calculate_js(expression, description?)\`.` +
+        `\n- ОБОВʼЯЗКОВО викликай \`calculate_js\` для будь-яких математичних обчислень, відсотків, податків, бюджетів, дат, конвертацій одиниць чи роботи з масивами чисел замість усного підрахунку, щоб гарантувати 100% точність.`;
     }
     systemParts.push(contextBlock);
   }
@@ -1128,11 +1520,35 @@ function parseWikipediaArgs(rawArgs: string): { query: string; lang: string } {
   }
 }
 
+function parseCalculateArgs(rawArgs: string): { expression: string; description: string } {
+  try {
+    const parsed = JSON.parse(rawArgs || '{}');
+    const expression =
+      typeof parsed.expression === 'string'
+        ? parsed.expression
+        : typeof parsed.code === 'string'
+        ? parsed.code
+        : typeof parsed.expr === 'string'
+        ? parsed.expr
+        : String(Object.values(parsed)[0] || '');
+    const description = typeof parsed.description === 'string' ? parsed.description : '';
+    return { expression, description };
+  } catch {
+    const exprMatch = (rawArgs || '').match(/"(?:expression|code|expr)"\s*:\s*"([^"]+)"/);
+    const descMatch = (rawArgs || '').match(/"description"\s*:\s*"([^"]+)"/);
+    return {
+      expression: exprMatch?.[1] || (rawArgs || '').trim(),
+      description: descMatch?.[1] || ''
+    };
+  }
+}
+
 function getEnabledTools(options?: ChatRequestOptions): any[] {
   const tools: any[] = [];
   if (options?.webSearchEnabled) tools.push(WEB_SEARCH_TOOL);
   if (options?.webReaderEnabled) tools.push(READ_WEBPAGE_TOOL);
   if (options?.wikipediaEnabled) tools.push(SEARCH_WIKIPEDIA_TOOL);
+  if (options?.calculatorEnabled) tools.push(CALCULATE_JS_TOOL);
   return tools;
 }
 
@@ -1209,6 +1625,7 @@ export async function streamChatResponse(
   const executedQueries: string[] = [];
   const executedReadUrls: string[] = [];
   const executedWikiQueries: string[] = [];
+  const executedCalculations: string[] = [];
   const activeTools = getEnabledTools(options);
 
   const MAX_TOOL_ROUNDS = 5;
@@ -1483,6 +1900,25 @@ export async function streamChatResponse(
               name: tc.function.name,
               content: wikiResult
             });
+          } else if (tc.function.name === 'calculate_js') {
+            const { expression: calcExpr, description: calcDesc } = parseCalculateArgs(tc.function.arguments);
+            const calcLabel = (calcDesc || calcExpr || '...').trim();
+            const shortCalcLabel = calcLabel.length > 60 ? `${calcLabel.slice(0, 60)}…` : calcLabel;
+            options?.onStatusChange?.(`Обчислення: ${shortCalcLabel}`);
+
+            if (shortCalcLabel && !executedCalculations.includes(shortCalcLabel)) {
+              executedCalculations.push(shortCalcLabel);
+              options?.onCalculations?.([...executedCalculations]);
+            }
+
+            const calcOutput = await executeCalculateJs(calcExpr, calcDesc, signal);
+
+            roundMessages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.function.name,
+              content: calcOutput
+            });
           } else {
             roundMessages.push({
               role: 'tool',
@@ -1550,6 +1986,7 @@ export async function generateChatResponse(
   const executedQueries: string[] = [];
   const executedReadUrls: string[] = [];
   const executedWikiQueries: string[] = [];
+  const executedCalculations: string[] = [];
   const activeTools = getEnabledTools(options);
   const MAX_TOOL_ROUNDS = 5;
 
@@ -1644,6 +2081,25 @@ export async function generateChatResponse(
             tool_call_id: tc.id,
             name: tc.function.name,
             content: wikiResult
+          });
+        } else if (tc.function?.name === 'calculate_js') {
+          const { expression: calcExpr, description: calcDesc } = parseCalculateArgs(tc.function.arguments || '{}');
+          const calcLabel = (calcDesc || calcExpr || '...').trim();
+          const shortCalcLabel = calcLabel.length > 60 ? `${calcLabel.slice(0, 60)}…` : calcLabel;
+          options?.onStatusChange?.(`Обчислення: ${shortCalcLabel}`);
+
+          if (shortCalcLabel && !executedCalculations.includes(shortCalcLabel)) {
+            executedCalculations.push(shortCalcLabel);
+            options?.onCalculations?.([...executedCalculations]);
+          }
+
+          const calcOutput = await executeCalculateJs(calcExpr, calcDesc);
+
+          workingMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: calcOutput
           });
         } else {
           workingMessages.push({

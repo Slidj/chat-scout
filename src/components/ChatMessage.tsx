@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import {
   Copy, Check, Share2, Volume2, ThumbsUp, ThumbsDown, RotateCcw,
   AlertTriangle, Globe, FileText, Download, Maximize2, X, Film,
-  Image as ImageIcon, AlertCircle, BookOpen
+  Image as ImageIcon, AlertCircle, BookOpen, Calculator
 } from 'lucide-react';
 import { Message } from '../lib/api';
 import { MediaAttachment } from '../types';
@@ -257,6 +257,9 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
     if (status.toLowerCase().includes('зображен') || status.toLowerCase().includes('фото')) {
       return <ImageIcon size={15} className="text-[#CC785C] animate-pulse shrink-0" />;
     }
+    if (status.startsWith('Обчислення:')) {
+      return <Calculator size={15} className="text-amber-400 animate-pulse shrink-0" />;
+    }
     if (status.startsWith('Пошук у Вікіпедії')) {
       return <BookOpen size={15} className="text-indigo-400 animate-pulse shrink-0" />;
     }
@@ -279,7 +282,8 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
       >
         {((message.searchQueries && message.searchQueries.length > 0) ||
           (message.readUrls && message.readUrls.length > 0) ||
-          (message.wikipediaQueries && message.wikipediaQueries.length > 0)) && (
+          (message.wikipediaQueries && message.wikipediaQueries.length > 0) ||
+          (message.calculations && message.calculations.length > 0)) && (
           <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
             {message.searchQueries?.map((q, idx) => (
               <span
@@ -314,6 +318,16 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
               >
                 <BookOpen size={11} className="text-indigo-400 shrink-0" />
                 <span>Вікіпедія: «{q}»</span>
+              </span>
+            ))}
+            {message.calculations?.map((calc, idx) => (
+              <span
+                key={`calc-${idx}`}
+                title={calc}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#27221B] border border-[#473B26] text-[11px] font-medium text-[#E9D5AD] max-w-full"
+              >
+                <Calculator size={11} className="text-amber-400 shrink-0" />
+                <span className="truncate max-w-[220px] sm:max-w-[300px]">Обчислення: {calc}</span>
               </span>
             ))}
           </div>
@@ -476,6 +490,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
   prev.message.searchQueries === next.message.searchQueries &&
   prev.message.readUrls === next.message.readUrls &&
   prev.message.wikipediaQueries === next.message.wikipediaQueries &&
+  prev.message.calculations === next.message.calculations &&
   prev.message.mediaItems === next.message.mediaItems &&
   prev.isLast === next.isLast &&
   prev.isTyping === next.isTyping &&

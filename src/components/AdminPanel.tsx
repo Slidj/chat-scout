@@ -29,7 +29,7 @@ import {
   UserCheck, ArrowUpRight, Copy, Ban, Unlock, ChevronLeft,
   ChevronsLeft, ChevronsRight, Info, CreditCard, Gift, Send,
   ExternalLink, FileText, Image as ImageIcon, CheckCircle, XCircle,
-  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen
+  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator
 } from 'lucide-react';
 import { resolveColorToHex, COLOR_PRESETS, ColorPreset, resizeImageFile, getTierClasses } from '../lib/utils';
 
@@ -1984,6 +1984,12 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
                                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-800/50">
                                         <BookOpen size={10} />
                                         Вікіпедія
+                                      </span>
+                                    )}
+                                    {agent.calculatorEnabled && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/50">
+                                        <Calculator size={10} />
+                                        Калькулятор / JS
                                       </span>
                                     )}
                                   </div>
@@ -5031,6 +5037,7 @@ function AgentFormModal({
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(agent?.webSearchEnabled ?? false);
   const [webReaderEnabled, setWebReaderEnabled] = useState<boolean>(agent?.webReaderEnabled ?? false);
   const [wikipediaEnabled, setWikipediaEnabled] = useState<boolean>(agent?.wikipediaEnabled ?? false);
+  const [calculatorEnabled, setCalculatorEnabled] = useState<boolean>(agent?.calculatorEnabled ?? false);
   const [searchUrl, setSearchUrl] = useState<string>(agent?.searchUrl || DEFAULT_AGENT_SEARCH_URL);
   const [color, setColor] = useState<string>(agent?.color || '#CC785C');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -5051,6 +5058,7 @@ function AgentFormModal({
         webSearchEnabled,
         webReaderEnabled,
         wikipediaEnabled,
+        calculatorEnabled,
         searchUrl: (searchUrl || DEFAULT_AGENT_SEARCH_URL).trim(),
         color
       });
@@ -5342,6 +5350,38 @@ function AgentFormModal({
               <span
                 className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
                   wikipediaEnabled ? 'translate-x-6' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="border-t border-[#2E2C27] pt-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                calculatorEnabled ? 'bg-amber-950/70 text-amber-400 border border-amber-800/50' : 'bg-[#262522] text-[#7E7B74]'
+              }`}>
+                <Calculator size={18} />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-[#ECE8E1]">Калькулятор / JS-код</div>
+                <div className="text-[11px] text-[#8E8B83]">
+                  Додає інструмент <code className="text-amber-300">calculate_js(expression)</code> для точних обчислень
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={calculatorEnabled}
+              onClick={() => setCalculatorEnabled(!calculatorEnabled)}
+              className={`w-12 h-6.5 rounded-full transition-colors relative shrink-0 ${
+                calculatorEnabled ? 'bg-amber-500' : 'bg-[#3C3934]'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
+                  calculatorEnabled ? 'translate-x-6' : 'translate-x-0.5'
                 }`}
               />
             </button>

@@ -455,6 +455,7 @@ export function ChatPanel({
     let latestSearchQueries: string[] = [];
     let latestReadUrls: string[] = [];
     let latestWikiQueries: string[] = [];
+    let latestCalculations: string[] = [];
     setToolStatus(null);
 
     try {
@@ -500,6 +501,7 @@ export function ChatPanel({
                 webSearchEnabled: activeAgent.webSearchEnabled,
                 webReaderEnabled: !!activeAgent.webReaderEnabled,
                 wikipediaEnabled: !!activeAgent.wikipediaEnabled,
+                calculatorEnabled: !!activeAgent.calculatorEnabled,
                 searchUrl: activeAgent.searchUrl,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -513,6 +515,10 @@ export function ChatPanel({
                 onWikipediaQueries: (queries) => {
                   latestWikiQueries = queries;
                   setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, wikipediaQueries: queries } : m));
+                },
+                onCalculations: (items) => {
+                  latestCalculations = items;
+                  setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, calculations: items } : m));
                 }
               }
             : undefined
@@ -527,7 +533,8 @@ export function ChatPanel({
           text: streamTargetRef.current,
           ...(latestSearchQueries.length > 0 ? { searchQueries: latestSearchQueries } : {}),
           ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {}),
-          ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {})
+          ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {}),
+          ...(latestCalculations.length > 0 ? { calculations: latestCalculations } : {})
         };
       }
 
@@ -633,6 +640,7 @@ export function ChatPanel({
     let latestSearchQueries: string[] = [];
     let latestReadUrls: string[] = [];
     let latestWikiQueries: string[] = [];
+    let latestCalculations: string[] = [];
     setToolStatus(null);
 
     try {
@@ -677,6 +685,7 @@ export function ChatPanel({
                 webSearchEnabled: activeAgent.webSearchEnabled,
                 webReaderEnabled: !!activeAgent.webReaderEnabled,
                 wikipediaEnabled: !!activeAgent.wikipediaEnabled,
+                calculatorEnabled: !!activeAgent.calculatorEnabled,
                 searchUrl: activeAgent.searchUrl,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -690,6 +699,10 @@ export function ChatPanel({
                 onWikipediaQueries: (queries) => {
                   latestWikiQueries = queries;
                   setMessages(prev => prev.map(m => m.id === modelId ? { ...m, wikipediaQueries: queries } : m));
+                },
+                onCalculations: (items) => {
+                  latestCalculations = items;
+                  setMessages(prev => prev.map(m => m.id === modelId ? { ...m, calculations: items } : m));
                 }
               }
             : undefined
@@ -704,7 +717,8 @@ export function ChatPanel({
           text: streamTargetRef.current,
           ...(latestSearchQueries.length > 0 ? { searchQueries: latestSearchQueries } : {}),
           ...(latestReadUrls.length > 0 ? { readUrls: latestReadUrls } : {}),
-          ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {})
+          ...(latestWikiQueries.length > 0 ? { wikipediaQueries: latestWikiQueries } : {}),
+          ...(latestCalculations.length > 0 ? { calculations: latestCalculations } : {})
         };
       }
 
