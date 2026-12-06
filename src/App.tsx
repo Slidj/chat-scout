@@ -17,6 +17,8 @@ import {
   fetchModels,
   fetchModelsFromChannels,
   getSavedAdminChannelKeys,
+  getSavedUserChannelKeys,
+  getEffectivePrimaryApiKey,
   mergeChannelModels,
   fetchApiBalance,
   ApiBalanceInfo,
@@ -260,15 +262,20 @@ export default function App() {
 
   useEffect(() => {
     const savedAdminKeys = getSavedAdminChannelKeys();
-    const hasAdminChannelKeys = Boolean(savedAdminKeys.lower || savedAdminKeys.medium || savedAdminKeys.high);
+    const savedUserKeys = getSavedUserChannelKeys();
+    const hasAnyChannelKeys = Boolean(
+      savedAdminKeys.lower || savedAdminKeys.medium || savedAdminKeys.high ||
+      savedUserKeys.lower || savedUserKeys.medium || savedUserKeys.high
+    );
+    const effectiveKey = getEffectivePrimaryApiKey(apiKey);
 
-    if (apiKey) {
-      loadApiModels(apiKey);
-      refreshApiBalance(true, apiKey);
+    if (effectiveKey) {
+      loadApiModels(effectiveKey);
+      refreshApiBalance(true, effectiveKey);
     } else {
       setApiBalance(null);
       setBalanceError(null);
-      if (hasAdminChannelKeys) {
+      if (hasAnyChannelKeys) {
         loadApiModels('');
       }
     }
@@ -276,15 +283,17 @@ export default function App() {
 
   // Refresh live balance whenever drawer is opened or app returns to foreground
   useEffect(() => {
-    if (isDrawerOpen && apiKey) {
-      refreshApiBalance(true);
+    const effectiveKey = getEffectivePrimaryApiKey(apiKey);
+    if (isDrawerOpen && effectiveKey) {
+      refreshApiBalance(true, effectiveKey);
     }
   }, [isDrawerOpen, apiKey, refreshApiBalance]);
 
   useEffect(() => {
     const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible' && apiKey) {
-        refreshApiBalance(false);
+      const effectiveKey = getEffectivePrimaryApiKey(apiKey);
+      if (document.visibilityState === 'visible' && effectiveKey) {
+        refreshApiBalance(false, effectiveKey);
       }
     };
     window.addEventListener('focus', onFocusOrVisible);
@@ -297,25 +306,39 @@ export default function App() {
 
   const loadApiModels = async (key: string) => {
     try {
-      const savedChannels = getSavedAdminChannelKeys();
+      const savedAdminChannels = getSavedAdminChannelKeys();
+      const savedUserChannels = getSavedUserChannelKeys();
       const trimmedUserKey = (key || '').trim();
+      const knownKeys = new Set(
+        [
+          savedAdminChannels.lower,
+          savedAdminChannels.medium,
+          savedAdminChannels.high,
+          savedUserChannels.lower,
+          savedUserChannels.medium,
+          savedUserChannels.high,
+        ]
+          .map((k) => (k || '').trim())
+          .filter(Boolean)
+      );
       const batches: Array<{ group?: 'lower' | 'medium' | 'high'; models: Model[] }> = [];
 
-      const [channelRes, userRes] = await Promise.allSettled([
-        fetchModelsFromChannels(savedChannels),
-        trimmedUserKey &&
-        trimmedUserKey !== savedChannels.lower.trim() &&
-        trimmedUserKey !== savedChannels.medium.trim() &&
-        trimmedUserKey !== savedChannels.high.trim()
+      const [adminRes, userChannelRes, primaryRes] = await Promise.allSettled([
+        fetchModelsFromChannels(savedAdminChannels),
+        fetchModelsFromChannels(savedUserChannels),
+        trimmedUserKey && !knownKeys.has(trimmedUserKey)
           ? fetchModels(trimmedUserKey)
           : Promise.resolve([] as Model[])
       ]);
 
-      if (channelRes.status === 'fulfilled' && channelRes.value.models.length > 0) {
-        batches.push({ models: channelRes.value.models });
+      if (adminRes.status === 'fulfilled' && adminRes.value.models.length > 0) {
+        batches.push({ models: adminRes.value.models });
       }
-      if (userRes.status === 'fulfilled' && userRes.value.length > 0) {
-        batches.push({ models: userRes.value });
+      if (userChannelRes.status === 'fulfilled' && userChannelRes.value.models.length > 0) {
+        batches.push({ models: userChannelRes.value.models });
+      }
+      if (primaryRes.status === 'fulfilled' && primaryRes.value.length > 0) {
+        batches.push({ models: primaryRes.value });
       }
 
       if (batches.length > 0) {
@@ -329,8 +352,9 @@ export default function App() {
   const handleSaveApiKey = (key: string) => {
     setApiKey(key);
     localStorage.setItem('app_api_key', key);
-    loadApiModels(key);
-    refreshApiBalance(true, key);
+    const effectiveKey = getEffectivePrimaryApiKey(key);
+    loadApiModels(effectiveKey);
+    refreshApiBalance(true, effectiveKey);
   };
 
   const goHome = () => {
@@ -578,6 +602,8 @@ export default function App() {
           tier: m.tier,
           modelType: m.modelType || amMatch?.modelType,
           supportedEndpoints: amMatch?.supportedEndpoints,
+          channelGroup: m.channelGroup || amMatch?.channelGroup,
+          channelGroups: amMatch?.channelGroups,
           shortPriceInfo: m.shortPriceInfo,
           priceInfo: m.priceInfo,
           providerName: prov?.name,
@@ -591,6 +617,8 @@ export default function App() {
         tier: 'common',
         modelType: am.modelType,
         supportedEndpoints: am.supportedEndpoints,
+        channelGroup: am.channelGroup,
+        channelGroups: am.channelGroups,
       }));
 
   return (
@@ -1462,7 +1490,7 @@ export default function App() {
           setIsChatOpen(false);
           refreshApiBalance(true);
         }}
-        apiKey={apiKey}
+        apiKey={getEffectivePrimaryApiKey(apiKey)}
         selectedModel={activeChatModelId}
         onChangeModel={setActiveChatModelId}
         apiModels={enrichedChatModels}

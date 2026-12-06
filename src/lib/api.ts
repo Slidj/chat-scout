@@ -74,6 +74,7 @@ export interface ChatRequestOptions {
   onWikipediaQueries?: (queries: string[]) => void;
   onCalculations?: (items: string[]) => void;
   onYoutubeUrls?: (urls: string[]) => void;
+  channelGroup?: ChannelGroup | ChannelGroup[];
 }
 
 export const WEB_SEARCH_TOOL = {
@@ -486,24 +487,43 @@ export async function executeWebSearch(
 }
 
 async function fetchWithFallback(path: string, options: RequestInit) {
-  let lastError = null;
+  let lastError: any = null;
   for (const baseUrl of BASE_URLS) {
     try {
       const response = await fetch(`${baseUrl}${path}`, options);
       if (response.status === 401) {
-        throw new Error("Невірний API ключ (помилка 401). Перевірте налаштування.");
+        const authErr: any = new Error("Невірний API ключ (помилка 401). Перевірте налаштування.");
+        authErr.statusCode = 401;
+        throw authErr;
       }
       if (response.status === 402) {
-        throw new Error("Недостатньо коштів на балансі (помилка 402). Поповніть рахунок.");
+        const payErr: any = new Error("Недостатньо коштів на балансі (помилка 402). Поповніть рахунок.");
+        payErr.statusCode = 402;
+        throw payErr;
       }
       if (!response.ok) {
-        throw new Error(`HTTP помилка ${response.status} від ${baseUrl}`);
+        let errData: any = null;
+        try {
+          errData = await response.json();
+        } catch {
+          errData = await response.text().catch(() => '');
+        }
+        const err: any = new Error(formatApiError(errData, response.status));
+        err.statusCode = response.status;
+        err.isRateLimit = isRateLimitError(errData, response.status);
+        err.isGroupAccess = isGroupAccessError(errData, response.status);
+        throw err;
       }
       return await response.json();
     } catch (error: any) {
       console.warn(`Запит не вдався для ${baseUrl}:`, error);
       lastError = error;
-      if (error.message && (error.message.includes("401") || error.message.includes("402"))) {
+      if (
+        error?.statusCode === 401 ||
+        error?.statusCode === 402 ||
+        error?.isGroupAccess ||
+        (error?.message && (error.message.includes("401") || error.message.includes("402")))
+      ) {
         throw error;
       }
     }
@@ -655,6 +675,136 @@ export function saveAdminChannelKeys(keys: Record<ChannelGroup, string>): void {
   }
 }
 
+const modelChannelRegistry = new Map<string, ChannelGroup[]>();
+const modelChannelLowerRegistry = new Map<string, ChannelGroup[]>();
+
+function registerModelChannels(modelId: string, groups?: ChannelGroup[]) {
+  if (!modelId || !groups || groups.length === 0) return;
+  const existing = modelChannelRegistry.get(modelId) || [];
+  const merged = Array.from(new Set<ChannelGroup>([...existing, ...groups]));
+  modelChannelRegistry.set(modelId, merged);
+  modelChannelLowerRegistry.set(modelId.toLowerCase(), merged);
+}
+
+export function getSavedUserChannelKeys(): Record<ChannelGroup, string> {
+  if (typeof window === 'undefined') {
+    return { lower: '', medium: '', high: '' };
+  }
+  try {
+    return {
+      lower: localStorage.getItem('userApiKeyLower') || '',
+      medium: localStorage.getItem('userApiKeyMedium') || '',
+      high: localStorage.getItem('userApiKeyHigh') || '',
+    };
+  } catch {
+    return { lower: '', medium: '', high: '' };
+  }
+}
+
+export function saveUserChannelKeys(keys: Partial<Record<ChannelGroup, string>>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (keys.lower !== undefined) localStorage.setItem('userApiKeyLower', (keys.lower || '').trim());
+    if (keys.medium !== undefined) localStorage.setItem('userApiKeyMedium', (keys.medium || '').trim());
+    if (keys.high !== undefined) localStorage.setItem('userApiKeyHigh', (keys.high || '').trim());
+  } catch (e) {
+    console.warn('Could not persist user channel keys:', e);
+  }
+}
+
+export function getEffectivePrimaryApiKey(primaryApiKey?: string): string {
+  const direct = (primaryApiKey || '').trim();
+  if (direct) return direct;
+  const userCh = getSavedUserChannelKeys();
+  if (userCh.lower.trim()) return userCh.lower.trim();
+  if (userCh.medium.trim()) return userCh.medium.trim();
+  if (userCh.high.trim()) return userCh.high.trim();
+  const adminCh = getSavedAdminChannelKeys();
+  if (adminCh.lower.trim()) return adminCh.lower.trim();
+  if (adminCh.medium.trim()) return adminCh.medium.trim();
+  if (adminCh.high.trim()) return adminCh.high.trim();
+  return '';
+}
+
+export function getCandidateApiKeysForModel(
+  primaryApiKey: string,
+  modelId: string,
+  preferredGroup?: ChannelGroup | ChannelGroup[]
+): string[] {
+  const primary = (primaryApiKey || '').trim();
+  const userCh = getSavedUserChannelKeys();
+  const adminCh = getSavedAdminChannelKeys();
+
+  const explicitGroups = Array.isArray(preferredGroup)
+    ? preferredGroup
+    : preferredGroup
+      ? [preferredGroup]
+      : [];
+  const cachedGroups =
+    modelChannelRegistry.get(modelId) ||
+    modelChannelLowerRegistry.get((modelId || '').toLowerCase()) ||
+    [];
+  const targetGroups = Array.from(new Set<ChannelGroup>([...explicitGroups, ...cachedGroups]));
+
+  const specificChannelKeySet = new Set<string>(
+    [
+      userCh.lower,
+      userCh.medium,
+      userCh.high,
+      adminCh.lower,
+      adminCh.medium,
+      adminCh.high,
+    ]
+      .map((k) => (k || '').trim())
+      .filter(Boolean)
+  );
+
+  const primaryChannelMatchesTarget =
+    targetGroups.length > 0 &&
+    targetGroups.some(
+      (g) =>
+        (userCh[g] && userCh[g].trim() === primary) ||
+        (adminCh[g] && adminCh[g].trim() === primary)
+    );
+
+  const primaryIsKnownSingleChannelKey = Boolean(primary && specificChannelKeySet.has(primary));
+
+  const candidates: string[] = [];
+  const pushUnique = (k?: string) => {
+    const clean = (k || '').trim();
+    if (clean && !candidates.includes(clean)) {
+      candidates.push(clean);
+    }
+  };
+
+  // Prioritize matching target channel key immediately when primary belongs to a different single channel
+  const preferTargetFirst =
+    targetGroups.length > 0 &&
+    primaryIsKnownSingleChannelKey &&
+    !primaryChannelMatchesTarget;
+
+  if (!preferTargetFirst) {
+    pushUnique(primary);
+  }
+
+  for (const g of targetGroups) {
+    pushUnique(userCh[g]);
+    pushUnique(adminCh[g]);
+  }
+
+  if (preferTargetFirst) {
+    pushUnique(primary);
+  }
+
+  const allOrder: ChannelGroup[] = ['lower', 'medium', 'high'];
+  for (const g of allOrder) {
+    pushUnique(userCh[g]);
+    pushUnique(adminCh[g]);
+  }
+
+  return candidates;
+}
+
 export function mergeChannelModels(
   batches: Array<{ group?: ChannelGroup; models: Model[] }>
 ): Model[] {
@@ -665,18 +815,25 @@ export function mergeChannelModels(
       if (!m?.id) continue;
       const existing = byId.get(m.id);
       const groupTag = batch.group || m.channelGroup;
+      const incomingGroups: ChannelGroup[] = Array.from(
+        new Set([
+          ...(m.channelGroups || []),
+          ...(groupTag ? [groupTag] : [])
+        ])
+      );
+      registerModelChannels(m.id, incomingGroups);
 
       if (!existing) {
         byId.set(m.id, {
           ...m,
           ...(groupTag ? { channelGroup: groupTag } : {}),
-          ...(groupTag ? { channelGroups: [groupTag] } : m.channelGroups ? { channelGroups: m.channelGroups } : {})
+          ...(incomingGroups.length > 0 ? { channelGroups: incomingGroups } : {})
         });
       } else {
         const mergedGroups: ChannelGroup[] = Array.from(
           new Set([
             ...(existing.channelGroups || (existing.channelGroup ? [existing.channelGroup] : [])),
-            ...(m.channelGroups || (groupTag ? [groupTag] : []))
+            ...incomingGroups
           ])
         );
         const mergedEndpoints = Array.from(
@@ -2023,6 +2180,14 @@ function isRateLimitError(rawError: any, statusCode?: number): boolean {
   return /(rate-?limit|429|too many requests|resource_exhausted|quota)/i.test(str);
 }
 
+export function isGroupAccessError(rawError: any, statusCode?: number): boolean {
+  const str = typeof rawError === 'string' ? rawError : JSON.stringify(rawError || '');
+  return (
+    /(not configured for any group|group available to this request|no available channel|无可用渠道)/i.test(str) ||
+    (statusCode === 503 && /group/i.test(str))
+  );
+}
+
 /**
  * Transforms cryptic JSON/upstream rate-limit errors into clear Ukrainian messages
  */
@@ -2031,6 +2196,11 @@ export function formatApiError(rawError: any, statusCode?: number): string {
   
   const str = typeof rawError === 'string' ? rawError : JSON.stringify(rawError || '');
 
+  if (isGroupAccessError(str, statusCode)) {
+    const modelMatch = str.match(/Model\s+([^\s"'`]+)\s+is not configured/i);
+    const modelLabel = modelMatch?.[1] ? ` «${modelMatch[1]}»` : '';
+    return `Модель${modelLabel} не входить до групи поточного API ключа на scout-ai.pp.ua. Вкажіть універсальний ключ (група auto) або додайте ключі каналів (lower / medium / high) у Налаштуваннях.`;
+  }
   if (isRateLimitError(str, statusCode)) {
     return 'Модель тимчасово перевантажена запитами (ліміт запитів). Зачекайте 10–20 секунд і спробуйте знову, або перемкніться на іншу доступну модель.';
   }
@@ -2053,10 +2223,44 @@ export function formatApiError(rawError: any, statusCode?: number): string {
 
 /**
  * Streams chat completion in real-time (stream: true) via SSE
- * Supports custom System Prompts and OpenAI-compatible Function/Tool Calling (web_search, read_webpage).
+ * Supports custom System Prompts, multi-channel key routing (lower/medium/high), and Tool Calling.
  * Uses per-round retry with backoff so collected tool results are preserved across transient 429/5xx errors.
  */
 export async function streamChatResponse(
+  apiKey: string,
+  modelId: string,
+  prompt: string,
+  history: Message[],
+  onChunk: (chunk: string, accumulatedText: string) => void,
+  signal?: AbortSignal,
+  options?: ChatRequestOptions
+): Promise<string> {
+  const candidateKeys = getCandidateApiKeysForModel(apiKey, modelId, options?.channelGroup);
+  if (candidateKeys.length === 0) {
+    throw new Error('Не вказано API ключ. Додайте ключ у Налаштуваннях.');
+  }
+
+  let lastGroupErr: any = null;
+  for (let keyIdx = 0; keyIdx < candidateKeys.length; keyIdx++) {
+    const activeKey = candidateKeys[keyIdx];
+    try {
+      return await streamChatResponseWithKey(activeKey, modelId, prompt, history, onChunk, signal, options);
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
+      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      if (isGroupErr && keyIdx < candidateKeys.length - 1) {
+        lastGroupErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastGroupErr || new Error('Модель недоступна для налаштованих ключів API');
+}
+
+async function streamChatResponseWithKey(
   apiKey: string,
   modelId: string,
   prompt: string,
@@ -2141,6 +2345,7 @@ export async function streamChatResponse(
             const err: any = new Error(formattedMsg);
             err.statusCode = response.status;
             err.isRateLimit = isRateLimitError(errData, response.status);
+            err.isGroupAccess = isGroupAccessError(errData, response.status);
             const retryAfterSec = Number(response.headers.get('retry-after'));
             if (Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 15) {
               err.retryAfterMs = retryAfterSec * 1000;
@@ -2164,6 +2369,7 @@ export async function streamChatResponse(
               const formatted = formatApiError(parsed.error);
               const sseErr: any = new Error(formatted);
               sseErr.isRateLimit = isRateLimitError(parsed.error);
+              sseErr.isGroupAccess = isGroupAccessError(parsed.error);
               throw sseErr;
             }
             const choice = parsed.choices?.[0];
@@ -2250,7 +2456,14 @@ export async function streamChatResponse(
           }
           lastError = err;
 
-          if (err?.statusCode === 401 || err?.statusCode === 402 || err?.message?.includes('401') || err?.message?.includes('402')) {
+          if (
+            err?.statusCode === 401 ||
+            err?.statusCode === 402 ||
+            err?.isGroupAccess ||
+            isGroupAccessError(err?.message, err?.statusCode) ||
+            err?.message?.includes('401') ||
+            err?.message?.includes('402')
+          ) {
             throw err;
           }
 
@@ -2415,6 +2628,8 @@ export async function streamChatResponse(
     const skipNonStreamFallback =
       err?.statusCode === 401 ||
       err?.statusCode === 402 ||
+      err?.isGroupAccess ||
+      isGroupAccessError(err?.message, err?.statusCode) ||
       err?.isRateLimit ||
       isRateLimitError(err?.message, err?.statusCode) ||
       totalAccumulatedText.length > 0;
@@ -2423,9 +2638,9 @@ export async function streamChatResponse(
       throw err;
     }
 
-    // Only attempt non-streaming fallback when streaming transport/parsing failed (never on 429/401/402)
+    // Only attempt non-streaming fallback when streaming transport/parsing failed (never on 429/401/402/group error)
     try {
-      const nonStreamResult = await generateChatResponse(apiKey, modelId, prompt, history, options);
+      const nonStreamResult = await generateChatResponseWithKey(apiKey, modelId, prompt, history, options);
       onChunk(nonStreamResult, nonStreamResult);
       return nonStreamResult;
     } catch (fallbackErr: any) {
@@ -2440,6 +2655,34 @@ export async function streamChatResponse(
  * Generates chat completion in non-streaming mode (with full tool_calls support)
  */
 export async function generateChatResponse(
+  apiKey: string,
+  modelId: string,
+  prompt: string,
+  history: Message[],
+  options?: ChatRequestOptions
+): Promise<string> {
+  const candidateKeys = getCandidateApiKeysForModel(apiKey, modelId, options?.channelGroup);
+  if (candidateKeys.length === 0) {
+    throw new Error('Не вказано API ключ. Додайте ключ у Налаштуваннях.');
+  }
+
+  let lastGroupErr: any = null;
+  for (let keyIdx = 0; keyIdx < candidateKeys.length; keyIdx++) {
+    try {
+      return await generateChatResponseWithKey(candidateKeys[keyIdx], modelId, prompt, history, options);
+    } catch (err: any) {
+      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      if (isGroupErr && keyIdx < candidateKeys.length - 1) {
+        lastGroupErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastGroupErr || new Error('Модель недоступна для налаштованих ключів API');
+}
+
+async function generateChatResponseWithKey(
   apiKey: string,
   modelId: string,
   prompt: string,
@@ -2737,6 +2980,39 @@ export async function generateMediaImage(
   modelId: string,
   prompt: string,
   signal?: AbortSignal,
+  options?: {
+    systemPrompt?: string;
+    onStatusChange?: (status: string | null) => void;
+    channelGroup?: ChannelGroup | ChannelGroup[];
+  }
+): Promise<{ text: string; mediaItems: MediaAttachment[] }> {
+  const candidateKeys = getCandidateApiKeysForModel(apiKey, modelId, options?.channelGroup);
+  if (candidateKeys.length === 0) {
+    throw new Error('Не вказано API ключ. Додайте ключ у Налаштуваннях.');
+  }
+
+  let lastGroupErr: any = null;
+  for (let keyIdx = 0; keyIdx < candidateKeys.length; keyIdx++) {
+    try {
+      return await generateMediaImageWithKey(candidateKeys[keyIdx], modelId, prompt, signal, options);
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      if (isGroupErr && keyIdx < candidateKeys.length - 1) {
+        lastGroupErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastGroupErr || new Error('Модель генерації зображень недоступна для налаштованих ключів API');
+}
+
+async function generateMediaImageWithKey(
+  apiKey: string,
+  modelId: string,
+  prompt: string,
+  signal?: AbortSignal,
   options?: { systemPrompt?: string; onStatusChange?: (status: string | null) => void }
 ): Promise<{ text: string; mediaItems: MediaAttachment[] }> {
   const baseUrl = BASE_URLS[0];
@@ -2795,13 +3071,19 @@ export async function generateMediaImage(
     }
   }
 
-  // Check if error is unrecoverable (401/402/429) vs endpoint mismatch (400/404/405/501)
+  // Check if error is unrecoverable (401/402/429/group access) vs endpoint mismatch (400/404/405/501)
   let primaryErrData: any = null;
   if (!imgRes.ok) {
     try {
       primaryErrData = await imgRes.json();
     } catch {
       primaryErrData = await imgRes.text().catch(() => '');
+    }
+    if (isGroupAccessError(primaryErrData, imgRes.status)) {
+      const groupErr: any = new Error(formatApiError(primaryErrData, imgRes.status));
+      groupErr.statusCode = imgRes.status;
+      groupErr.isGroupAccess = true;
+      throw groupErr;
     }
     if (isRateLimitError(primaryErrData, imgRes.status)) {
       throw new Error(formatApiError(primaryErrData, imgRes.status));
@@ -2827,6 +3109,19 @@ export async function generateMediaImage(
       options?.onStatusChange?.(null);
       return extracted;
     }
+  } else {
+    let chatErrData: any = null;
+    try {
+      chatErrData = await chatRes.json();
+    } catch {
+      chatErrData = await chatRes.text().catch(() => '');
+    }
+    if (isGroupAccessError(chatErrData, chatRes.status)) {
+      const groupErr: any = new Error(formatApiError(chatErrData, chatRes.status));
+      groupErr.statusCode = chatRes.status;
+      groupErr.isGroupAccess = true;
+      throw groupErr;
+    }
   }
 
   options?.onStatusChange?.(null);
@@ -2839,6 +3134,39 @@ export async function generateMediaImage(
  * Secondary: `POST /v1/videos` -> poll `GET /v1/videos/{video_id}` (+ auth `/content` fetch fallback)
  */
 export async function generateMediaVideo(
+  apiKey: string,
+  modelId: string,
+  prompt: string,
+  signal?: AbortSignal,
+  options?: {
+    systemPrompt?: string;
+    onStatusChange?: (status: string | null) => void;
+    channelGroup?: ChannelGroup | ChannelGroup[];
+  }
+): Promise<{ text: string; mediaItems: MediaAttachment[] }> {
+  const candidateKeys = getCandidateApiKeysForModel(apiKey, modelId, options?.channelGroup);
+  if (candidateKeys.length === 0) {
+    throw new Error('Не вказано API ключ. Додайте ключ у Налаштуваннях.');
+  }
+
+  let lastGroupErr: any = null;
+  for (let keyIdx = 0; keyIdx < candidateKeys.length; keyIdx++) {
+    try {
+      return await generateMediaVideoWithKey(candidateKeys[keyIdx], modelId, prompt, signal, options);
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      if (isGroupErr && keyIdx < candidateKeys.length - 1) {
+        lastGroupErr = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastGroupErr || new Error('Модель генерації відео недоступна для налаштованих ключів API');
+}
+
+async function generateMediaVideoWithKey(
   apiKey: string,
   modelId: string,
   prompt: string,
@@ -2914,7 +3242,10 @@ export async function generateMediaVideo(
       errData = await submitRes.text().catch(() => '');
     }
     options?.onStatusChange?.(null);
-    throw new Error(formatApiError(errData, submitRes.status));
+    const err: any = new Error(formatApiError(errData, submitRes.status));
+    err.statusCode = submitRes.status;
+    err.isGroupAccess = isGroupAccessError(errData, submitRes.status);
+    throw err;
   }
 
   const submitData = await submitRes.json();

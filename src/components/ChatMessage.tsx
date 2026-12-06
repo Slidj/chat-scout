@@ -218,6 +218,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
 
   if (isError) {
     const errorText = message.text.replace(/^(Помилка:|Error:)\s*/, '');
+    const isAuthOrGroupErr = /(не входить до групи|not configured for any group|ключ|токен|баланс|коштів|401|402|доступ)/i.test(errorText);
     return (
       <div className="flex flex-col w-full mb-6 animate-in fade-in duration-200">
         <div className="p-4 rounded-2xl bg-[#26211C] border border-[#523326] text-[#EDE9DF] shadow-md max-w-2xl">
@@ -227,7 +228,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
             </div>
             <div className="flex-1 min-w-0">
               <h4 className="font-medium text-sm text-[#F0ECE1] mb-1">
-                Сервер моделі тимчасово зайнятий
+                {isAuthOrGroupErr ? 'Помилка доступу або ключа API' : 'Сервер моделі тимчасово зайнятий'}
               </h4>
               <p className="text-[13.5px] leading-relaxed text-[#C5B8A8] mb-3 select-text">
                 {errorText}

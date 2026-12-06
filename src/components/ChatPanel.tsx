@@ -9,7 +9,8 @@ import {
   streamChatResponse,
   generateMediaImage,
   generateMediaVideo,
-  inferModelMediaType
+  inferModelMediaType,
+  ChannelGroup
 } from '../lib/api';
 import { Agent, ModelMediaType } from '../types';
 import { ChatMessage } from './ChatMessage';
@@ -28,6 +29,8 @@ export interface ChatModelOption {
   tier?: string;
   modelType?: ModelMediaType;
   supportedEndpoints?: string[];
+  channelGroup?: ChannelGroup;
+  channelGroups?: ChannelGroup[];
   shortPriceInfo?: string;
   priceInfo?: string;
   providerName?: string;
@@ -177,6 +180,7 @@ export function ChatPanel({
 
   const effectiveModel = activeAgent?.modelId || selectedModel || '';
   const effectiveModelObj = apiModels.find(m => m.id === effectiveModel) || activeModelObj;
+  const effectiveChannelGroup = effectiveModelObj?.channelGroups || effectiveModelObj?.channelGroup;
   const effectiveModelType = inferModelMediaType(
     effectiveModel,
     effectiveModelObj?.modelType,
@@ -466,11 +470,13 @@ export function ChatPanel({
         const mediaResult = effectiveModelType === 'video'
           ? await generateMediaVideo(apiKey, effectiveModel, userText, abortController.signal, {
               systemPrompt: activeAgent?.systemPrompt,
-              onStatusChange: (status) => setToolStatus(status)
+              onStatusChange: (status) => setToolStatus(status),
+              channelGroup: effectiveChannelGroup
             })
           : await generateMediaImage(apiKey, effectiveModel, userText, abortController.signal, {
               systemPrompt: activeAgent?.systemPrompt,
-              onStatusChange: (status) => setToolStatus(status)
+              onStatusChange: (status) => setToolStatus(status),
+              channelGroup: effectiveChannelGroup
             });
 
         isStreamingActiveRef.current = false;
@@ -505,6 +511,7 @@ export function ChatPanel({
                 calculatorEnabled: !!activeAgent.calculatorEnabled,
                 youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
+                channelGroup: effectiveChannelGroup,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
                   latestSearchQueries = queries;
@@ -527,7 +534,9 @@ export function ChatPanel({
                   setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
-            : undefined
+            : effectiveChannelGroup
+              ? { channelGroup: effectiveChannelGroup }
+              : undefined
         );
 
         isStreamingActiveRef.current = false;
@@ -658,11 +667,13 @@ export function ChatPanel({
         const mediaResult = effectiveModelType === 'video'
           ? await generateMediaVideo(apiKey, effectiveModel, lastUserMessage.text, abortController.signal, {
               systemPrompt: activeAgent?.systemPrompt,
-              onStatusChange: (status) => setToolStatus(status)
+              onStatusChange: (status) => setToolStatus(status),
+              channelGroup: effectiveChannelGroup
             })
           : await generateMediaImage(apiKey, effectiveModel, lastUserMessage.text, abortController.signal, {
               systemPrompt: activeAgent?.systemPrompt,
-              onStatusChange: (status) => setToolStatus(status)
+              onStatusChange: (status) => setToolStatus(status),
+              channelGroup: effectiveChannelGroup
             });
 
         isStreamingActiveRef.current = false;
@@ -696,6 +707,7 @@ export function ChatPanel({
                 calculatorEnabled: !!activeAgent.calculatorEnabled,
                 youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
+                channelGroup: effectiveChannelGroup,
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
                   latestSearchQueries = queries;
@@ -718,7 +730,9 @@ export function ChatPanel({
                   setMessages(prev => prev.map(m => m.id === modelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
-            : undefined
+            : effectiveChannelGroup
+              ? { channelGroup: effectiveChannelGroup }
+              : undefined
         );
 
         isStreamingActiveRef.current = false;
