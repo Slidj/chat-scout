@@ -3765,8 +3765,11 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
           DRILL-DOWN MODALS (Interactive Clickable Dashboard Categories)
           ------------------------------------------------------------- */}
       {drillModal && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-[#242320] text-[#ECE8E1] p-5 sm:p-6 rounded-3xl w-full max-w-2xl shadow-2xl border border-[#3A3834] max-h-[88vh] flex flex-col my-auto">
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-xs px-3 sm:px-4"
+          style={{ paddingTop: 'calc(4.25rem + var(--safe-top, 0px))', paddingBottom: 'calc(1.25rem + var(--safe-bottom, 0px))' }}
+        >
+          <div className="bg-[#242320] text-[#ECE8E1] p-5 sm:p-6 rounded-3xl w-full max-w-2xl shadow-2xl border border-[#3A3834] max-h-full flex flex-col">
             
             {/* Modal Header */}
             <div className="flex justify-between items-center border-b border-[#33312D] pb-3 shrink-0">
@@ -4274,9 +4277,12 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
 
       {/* Reply & Send Coupon Modal */}
       {selectedTopupForReply && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 backdrop-blur-xs px-3 sm:px-4 animate-in fade-in duration-200"
+          style={{ paddingTop: 'calc(4.25rem + var(--safe-top, 0px))', paddingBottom: 'calc(1.25rem + var(--safe-bottom, 0px))' }}
+        >
           <div 
-            className="bg-[#242320] text-[#ECE8E1] p-5 sm:p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#3E3C37] space-y-4"
+            className="bg-[#242320] text-[#ECE8E1] p-5 sm:p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#3E3C37] max-h-full overflow-y-auto space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[#33312D] pb-3">
@@ -4393,20 +4399,21 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
       {previewAttachmentUrl && (
         <div 
           onClick={() => setPreviewAttachmentUrl(null)}
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 backdrop-blur-md p-4 animate-in fade-in"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 backdrop-blur-md px-3 sm:px-4 animate-in fade-in"
+          style={{ paddingTop: 'calc(4.25rem + var(--safe-top, 0px))', paddingBottom: 'calc(1.25rem + var(--safe-bottom, 0px))' }}
         >
-          <div className="relative max-w-4xl max-h-[90vh] flex flex-col items-center">
+          <div className="relative max-w-4xl max-h-full flex flex-col items-center">
             <button
               onClick={() => setPreviewAttachmentUrl(null)}
-              className="absolute -top-12 right-0 p-2 text-white hover:text-[#CC785C] transition-colors"
+              className="self-end mb-2 p-2 rounded-full bg-[#242320]/90 border border-[#3A3834] text-white hover:text-[#CC785C] transition-colors"
               title="Закрити"
             >
-              <X size={24} />
+              <X size={22} />
             </button>
             <img 
               src={previewAttachmentUrl} 
               alt="Квитанція повний розмір" 
-              className="max-h-[85vh] max-w-full rounded-2xl object-contain border border-[#363430] shadow-2xl" 
+              className="max-h-[70vh] max-w-full rounded-2xl object-contain border border-[#363430] shadow-2xl" 
             />
           </div>
         </div>
@@ -4476,8 +4483,11 @@ function ProviderFormModal({ provider, onClose, onSave }: any) {
   const vibrantPresets = COLOR_PRESETS.filter(p => p.category === 'vibrant');
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="bg-[#242320] text-[#ECE8E1] p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#383632] max-h-[92vh] overflow-y-auto my-auto space-y-5">
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-xs px-3 sm:px-4"
+      style={{ paddingTop: 'calc(4.25rem + var(--safe-top, 0px))', paddingBottom: 'calc(1.25rem + var(--safe-bottom, 0px))' }}
+    >
+      <div className="bg-[#242320] text-[#ECE8E1] p-5 sm:p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#383632] max-h-full overflow-y-auto space-y-5">
         <div className="flex justify-between items-center border-b border-[#33312D] pb-3">
           <h3 className="text-lg font-bold text-[#ECE8E1]">
             {provider ? 'Редагувати постачальника' : 'Додати нового постачальника'}
@@ -4811,8 +4821,11 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="bg-[#242320] text-[#ECE8E1] p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#383632] max-h-[92vh] overflow-y-auto my-auto space-y-4">
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-xs px-3 sm:px-4"
+      style={{ paddingTop: 'calc(4.25rem + var(--safe-top, 0px))', paddingBottom: 'calc(1.25rem + var(--safe-bottom, 0px))' }}
+    >
+      <div className="bg-[#242320] text-[#ECE8E1] p-5 sm:p-6 rounded-3xl w-full max-w-lg shadow-2xl border border-[#383632] max-h-full overflow-y-auto space-y-4">
         <div className="flex justify-between items-center border-b border-[#33312D] pb-3">
           <h3 className="text-lg font-bold text-[#ECE8E1]">
             {model ? 'Редагувати модель' : 'Додати нову модель'}
