@@ -2182,7 +2182,7 @@ export function formatApiError(rawError: any, statusCode?: number): string {
   if (isGroupAccessError(str, statusCode)) {
     const modelMatch = str.match(/Model\s+([^\s"'`]+)\s+is not configured/i);
     const modelLabel = modelMatch?.[1] ? ` «${modelMatch[1]}»` : '';
-    return `Модель${modelLabel} не входить до групи поточного API ключа на scout-ai.pp.ua. Вкажіть універсальний ключ (група auto) або додайте ключі каналів (lower / medium / high) у Налаштуваннях.`;
+    return `Модель${modelLabel} недоступна для групи вашого API ключа на scout-ai.pp.ua. Старі ключі групи default не переходять у auto автоматично — перевипустіть новий ключ з групою auto (або lower / medium / high) та переконайтесь, що ці групи дозволені користувачам на сайті.`;
   }
   if (isRateLimitError(str, statusCode)) {
     return 'Модель тимчасово перевантажена запитами (ліміт запитів). Зачекайте 10–20 секунд і спробуйте знову, або перемкніться на іншу доступну модель.';

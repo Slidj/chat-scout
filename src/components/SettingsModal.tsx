@@ -1,8 +1,10 @@
-import { X, Key, Eye, EyeOff, ChevronDown } from 'lucide-react';
+import { X, Key, Eye, EyeOff, ChevronDown, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import {
   ChannelGroup,
   SCOUT_CHANNEL_META,
+  fetchModels,
+  fetchModelsFromChannels,
   getSavedUserChannelKeys,
   saveUserChannelKeys
 } from '../lib/api';
@@ -28,6 +30,11 @@ export function SettingsModal({ isOpen, onClose, currentApiKey, onSave }: Settin
     high: false
   });
   const [showChannelsSection, setShowChannelsSection] = useState(false);
+  const [isCheckingKey, setIsCheckingKey] = useState(false);
+  const [keyCheckResult, setKeyCheckResult] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setApiKeyInput(currentApiKey);
@@ -36,11 +43,54 @@ export function SettingsModal({ isOpen, onClose, currentApiKey, onSave }: Settin
     if (saved.lower || saved.medium || saved.high) {
       setShowChannelsSection(true);
     }
+    setKeyCheckResult(null);
   }, [currentApiKey, isOpen]);
 
   if (!isOpen) return null;
 
   const channelOrder: ChannelGroup[] = ['lower', 'medium', 'high'];
+
+  const handleCheckUserKey = async () => {
+    const primary = apiKeyInput.trim();
+    const hasChannel = Boolean(channelKeys.lower.trim() || channelKeys.medium.trim() || channelKeys.high.trim());
+    if (!primary && !hasChannel) {
+      setKeyCheckResult({ type: 'error', text: 'Спочатку введіть ваш API ключ' });
+      return;
+    }
+
+    setIsCheckingKey(true);
+    setKeyCheckResult(null);
+    try {
+      const uniqueIds = new Set<string>();
+      if (primary) {
+        const primaryModels = await fetchModels(primary);
+        primaryModels.forEach((m) => uniqueIds.add(m.id));
+      }
+      if (hasChannel) {
+        const chRes = await fetchModelsFromChannels(channelKeys);
+        chRes.models.forEach((m) => uniqueIds.add(m.id));
+      }
+
+      if (uniqueIds.size > 0) {
+        setKeyCheckResult({
+          type: 'success',
+          text: `Ключ активний! Для цього ключа доступно моделей: ${uniqueIds.size}.`
+        });
+      } else {
+        setKeyCheckResult({
+          type: 'warning',
+          text: 'Ключ прийнято, але доступно 0 моделей! Можливо, це старий ключ групи default — створіть новий токен з групою auto (або lower / medium / high) на scout-ai.pp.ua.'
+        });
+      }
+    } catch (err: any) {
+      setKeyCheckResult({
+        type: 'error',
+        text: err?.message || 'Не вдалося перевірити API ключ'
+      });
+    } finally {
+      setIsCheckingKey(false);
+    }
+  };
 
   return (
     <div 
@@ -63,15 +113,29 @@ export function SettingsModal({ isOpen, onClose, currentApiKey, onSave }: Settin
         
         <div className="p-5 space-y-4">
           <div>
-            <label htmlFor="apiKey" className="block text-xs font-semibold text-[#9E9A92] uppercase tracking-wider mb-2">
-              API Ключ (Scout AI / Auto)
-            </label>
+            <div className="flex items-center justify-between mb-2">
+              <label htmlFor="apiKey" className="block text-xs font-semibold text-[#9E9A92] uppercase tracking-wider">
+                API Ключ (Scout AI / Auto)
+              </label>
+              <button
+                type="button"
+                onClick={handleCheckUserKey}
+                disabled={isCheckingKey}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#CC785C] hover:text-[#E28A6D] disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw size={11} className={isCheckingKey ? 'animate-spin' : ''} />
+                <span>{isCheckingKey ? 'Перевірка...' : 'Перевірити ключ'}</span>
+              </button>
+            </div>
             <div className="relative">
               <input
                 id="apiKey"
                 type={showPrimary ? 'text' : 'password'}
                 value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
+                onChange={(e) => {
+                  setApiKeyInput(e.target.value);
+                  setKeyCheckResult(null);
+                }}
                 placeholder="sk-..."
                 className="w-full px-3.5 py-2.5 pr-10 border border-[#383632] rounded-xl focus:outline-none focus:border-[#CC785C] bg-[#1B1A17] text-[#ECE8E1] placeholder-[#76736C] text-sm font-mono"
               />
@@ -84,6 +148,26 @@ export function SettingsModal({ isOpen, onClose, currentApiKey, onSave }: Settin
                 {showPrimary ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
+
+            {keyCheckResult && (
+              <div
+                className={`mt-2.5 p-2.5 rounded-xl text-[11.5px] leading-relaxed flex items-start gap-2 border ${
+                  keyCheckResult.type === 'success'
+                    ? 'bg-emerald-950/35 text-emerald-300 border-emerald-800/40'
+                    : keyCheckResult.type === 'warning'
+                      ? 'bg-amber-950/35 text-amber-300 border-amber-800/40'
+                      : 'bg-red-950/35 text-red-300 border-red-800/40'
+                }`}
+              >
+                {keyCheckResult.type === 'success' ? (
+                  <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                )}
+                <span>{keyCheckResult.text}</span>
+              </div>
+            )}
+
             <p className="mt-2 text-xs text-[#9E9A92] leading-relaxed">
               Ваш ключ зберігається виключно локально у вашому браузері/застосунку та використовується для запитів до моделей.
             </p>
@@ -120,12 +204,13 @@ export function SettingsModal({ isOpen, onClose, currentApiKey, onSave }: Settin
                         <input
                           type={isVisible ? 'text' : 'password'}
                           value={channelKeys[group]}
-                          onChange={(e) =>
+                          onChange={(e) => {
                             setChannelKeys((prev) => ({
                               ...prev,
                               [group]: e.target.value
-                            }))
-                          }
+                            }));
+                            setKeyCheckResult(null);
+                          }}
                           placeholder={`sk-... (${group})`}
                           className="w-full px-3 py-2 pr-9 border border-[#383632] rounded-xl focus:outline-none focus:border-[#CC785C] bg-[#161512] text-[#ECE8E1] placeholder-[#6B6861] text-xs font-mono"
                         />
