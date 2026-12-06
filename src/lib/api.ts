@@ -719,10 +719,6 @@ export function getEffectivePrimaryApiKey(primaryApiKey?: string): string {
   if (userCh.lower.trim()) return userCh.lower.trim();
   if (userCh.medium.trim()) return userCh.medium.trim();
   if (userCh.high.trim()) return userCh.high.trim();
-  const adminCh = getSavedAdminChannelKeys();
-  if (adminCh.lower.trim()) return adminCh.lower.trim();
-  if (adminCh.medium.trim()) return adminCh.medium.trim();
-  if (adminCh.high.trim()) return adminCh.high.trim();
   return '';
 }
 
@@ -731,9 +727,9 @@ export function getCandidateApiKeysForModel(
   modelId: string,
   preferredGroup?: ChannelGroup | ChannelGroup[]
 ): string[] {
+  // Strictly use ONLY the user's own keys (never admin channel keys) so billing always charges the user.
   const primary = (primaryApiKey || '').trim();
   const userCh = getSavedUserChannelKeys();
-  const adminCh = getSavedAdminChannelKeys();
 
   const explicitGroups = Array.isArray(preferredGroup)
     ? preferredGroup
@@ -746,28 +742,17 @@ export function getCandidateApiKeysForModel(
     [];
   const targetGroups = Array.from(new Set<ChannelGroup>([...explicitGroups, ...cachedGroups]));
 
-  const specificChannelKeySet = new Set<string>(
-    [
-      userCh.lower,
-      userCh.medium,
-      userCh.high,
-      adminCh.lower,
-      adminCh.medium,
-      adminCh.high,
-    ]
+  const userSpecificKeySet = new Set<string>(
+    [userCh.lower, userCh.medium, userCh.high]
       .map((k) => (k || '').trim())
       .filter(Boolean)
   );
 
   const primaryChannelMatchesTarget =
     targetGroups.length > 0 &&
-    targetGroups.some(
-      (g) =>
-        (userCh[g] && userCh[g].trim() === primary) ||
-        (adminCh[g] && adminCh[g].trim() === primary)
-    );
+    targetGroups.some((g) => userCh[g] && userCh[g].trim() === primary);
 
-  const primaryIsKnownSingleChannelKey = Boolean(primary && specificChannelKeySet.has(primary));
+  const primaryIsKnownUserChannelKey = Boolean(primary && userSpecificKeySet.has(primary));
 
   const candidates: string[] = [];
   const pushUnique = (k?: string) => {
@@ -777,10 +762,10 @@ export function getCandidateApiKeysForModel(
     }
   };
 
-  // Prioritize matching target channel key immediately when primary belongs to a different single channel
+  // Prioritize the user's matching channel key if primary is explicitly one of the user's other single-channel keys
   const preferTargetFirst =
     targetGroups.length > 0 &&
-    primaryIsKnownSingleChannelKey &&
+    primaryIsKnownUserChannelKey &&
     !primaryChannelMatchesTarget;
 
   if (!preferTargetFirst) {
@@ -789,7 +774,6 @@ export function getCandidateApiKeysForModel(
 
   for (const g of targetGroups) {
     pushUnique(userCh[g]);
-    pushUnique(adminCh[g]);
   }
 
   if (preferTargetFirst) {
@@ -799,7 +783,6 @@ export function getCandidateApiKeysForModel(
   const allOrder: ChannelGroup[] = ['lower', 'medium', 'high'];
   for (const g of allOrder) {
     pushUnique(userCh[g]);
-    pushUnique(adminCh[g]);
   }
 
   return candidates;
