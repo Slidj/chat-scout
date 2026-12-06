@@ -2,6 +2,8 @@ export type ModelMediaType = 'text' | 'image' | 'video';
 
 export type ModelModality = 'text' | 'image' | 'file' | 'audio' | 'video';
 
+export type ChannelGroup = 'lower' | 'medium' | 'high';
+
 export interface MediaAttachment {
   id: string;
   type: 'image' | 'video';
@@ -28,6 +30,7 @@ export interface AiModel {
   shortPriceInfo?: string;
   apiModelId: string; // The actual ID to send to the Scout AI API
   tier?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+  channelGroup?: ChannelGroup;
   modelType?: ModelMediaType;
   inputModalities?: ModelModality[];
   outputModalities?: ModelModality[];

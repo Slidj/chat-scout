@@ -19,6 +19,7 @@
         "shortPriceInfo": { "type": "string", "required": false },
         "apiModelId": { "type": "string", "required": true },
         "tier": { "type": "string", "required": false },
+        "channelGroup": { "type": "string", "required": false },
         "modelType": { "type": "string", "required": false },
         "inputModalities": { "type": "array", "required": false },
         "outputModalities": { "type": "array", "required": false },

@@ -11,7 +11,17 @@ import {
   subscribeToAgents, saveAgent, updateAgent, deleteAgent, DEFAULT_AGENT_SEARCH_URL,
   MAX_ACTIVITY_LOG_ENTRIES
 } from '../lib/db';
-import { fetchModels, resolveMediaLink, inferModelMediaType, Model } from '../lib/api';
+import {
+  resolveMediaLink,
+  inferModelMediaType,
+  Model,
+  ChannelGroup,
+  ChannelSyncStat,
+  SCOUT_CHANNEL_META,
+  fetchModelsFromChannels,
+  getSavedAdminChannelKeys,
+  saveAdminChannelKeys,
+} from '../lib/api';
 import { buildActivityChartData, ChartBucket, ChartTimeframe } from '../lib/analytics';
 import {
   ALL_MODALITIES,
@@ -40,9 +50,10 @@ interface AdminPanelProps {
   onClose: () => void;
   apiModels?: Model[];
   currentUser?: any;
+  onApiModelsUpdated?: (models: Model[]) => void;
 }
 
-export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelProps) {
+export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUpdated }: AdminPanelProps) {
   // Navigation State
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -112,12 +123,24 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
   const [isAddingProvider, setIsAddingProvider] = useState(false);
   const [isAddingModel, setIsAddingModel] = useState(false);
 
-  // API Key State
-  const [adminApiKey, setAdminApiKey] = useState('');
-  const [showApiKey, setShowApiKey] = useState(false);
+  // API Key State (3 channels on scout-ai.pp.ua: lower, medium, high)
+  const [adminChannelKeys, setAdminChannelKeys] = useState<Record<ChannelGroup, string>>({
+    lower: '',
+    medium: '',
+    high: '',
+  });
+  const [showChannelKeys, setShowChannelKeys] = useState<Record<ChannelGroup, boolean>>({
+    lower: false,
+    medium: false,
+    high: false,
+  });
+  const [channelStats, setChannelStats] = useState<Partial<Record<ChannelGroup, ChannelSyncStat>>>({});
   const [adminApiModels, setAdminApiModels] = useState<Model[]>(apiModels);
   const [isTestingKey, setIsTestingKey] = useState(false);
-  const [keyStatusMessage, setKeyStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [keyStatusMessage, setKeyStatusMessage] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+  const hasAnyAdminKey = Boolean(
+    adminChannelKeys.lower.trim() || adminChannelKeys.medium.trim() || adminChannelKeys.high.trim()
+  );
 
   // Chart Timeframe, Metric Filter & Live Clock
   const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframe>('24h');
@@ -155,10 +178,16 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
 
   // 1. Initial Load & Realtime Subscriptions
   useEffect(() => {
-    const savedKey = localStorage.getItem('adminApiKey') || localStorage.getItem('app_api_key') || '';
-    if (savedKey) {
-      setAdminApiKey(savedKey);
-      fetchModels(savedKey).then(setAdminApiModels).catch(console.error);
+    const savedKeys = getSavedAdminChannelKeys();
+    setAdminChannelKeys(savedKeys);
+    if (savedKeys.lower.trim() || savedKeys.medium.trim() || savedKeys.high.trim()) {
+      fetchModelsFromChannels(savedKeys)
+        .then((res) => {
+          setAdminApiModels(res.models);
+          setChannelStats(res.perChannel);
+          onApiModelsUpdated?.(res.models);
+        })
+        .catch(console.error);
     }
 
     loadInitialStaticData();
@@ -241,29 +270,53 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
   };
 
   const handleLoadAdminModels = async () => {
-    if (!adminApiKey.trim()) {
-      setKeyStatusMessage({ type: 'error', text: 'Введіть API ключ' });
+    const hasKeys = Boolean(
+      adminChannelKeys.lower.trim() || adminChannelKeys.medium.trim() || adminChannelKeys.high.trim()
+    );
+    if (!hasKeys) {
+      setKeyStatusMessage({ type: 'error', text: 'Введіть хоча б один API ключ каналу (lower, medium або high)' });
       return;
     }
     setIsTestingKey(true);
     setKeyStatusMessage(null);
+    saveAdminChannelKeys(adminChannelKeys);
     try {
-      const fetched = await fetchModels(adminApiKey.trim());
-      setAdminApiModels(fetched);
-      localStorage.setItem('adminApiKey', adminApiKey.trim());
-      setKeyStatusMessage({ 
-        type: 'success', 
-        text: `Успішно! Знайдено ${fetched.length} моделей з API шлюзу.` 
-      });
+      const res = await fetchModelsFromChannels(adminChannelKeys);
+      setAdminApiModels(res.models);
+      setChannelStats(res.perChannel);
+      onApiModelsUpdated?.(res.models);
+
+      const order: ChannelGroup[] = ['lower', 'medium', 'high'];
+      const okSummary = order
+        .filter((g) => res.perChannel[g]?.ok)
+        .map((g) => `${g}: ${res.perChannel[g]?.count ?? 0}`)
+        .join(' · ');
+      const failedChannels = order.filter((g) => res.perChannel[g] && !res.perChannel[g]?.ok);
+
+      if (failedChannels.length > 0) {
+        const failedNames = failedChannels
+          .map((g) => `${g} (${res.perChannel[g]?.error || 'помилка'})`)
+          .join('; ');
+        setKeyStatusMessage({
+          type: 'warning',
+          text: `Завантажено ${res.models.length} унікальних моделей (${okSummary}). Помилка в каналі: ${failedNames}`
+        });
+      } else {
+        setKeyStatusMessage({
+          type: 'success',
+          text: `Успішно! Знайдено ${res.models.length} унікальних моделей (${okSummary}).`
+        });
+      }
+
       await logActivityEvent({
         type: 'admin_action',
-        description: `Синхронізовано список моделей (${fetched.length} шт.)`,
+        description: `Синхронізовано моделі з каналів (${res.models.length} шт.: ${okSummary || '0'})`,
         user: currentUser?.first_name || 'Admin'
       });
     } catch (e: any) {
-      setKeyStatusMessage({ 
-        type: 'error', 
-        text: 'Помилка завантаження моделей: ' + (e.message || 'Невірний ключ або проблема мережі') 
+      setKeyStatusMessage({
+        type: 'error',
+        text: 'Помилка завантаження моделей: ' + (e.message || 'Невірні ключі або проблема мережі')
       });
     } finally {
       setIsTestingKey(false);
@@ -810,7 +863,7 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
     { id: 'users' as AdminTab, label: 'Користувачі', icon: Users, badge: users.length, desc: 'Акаунти, блокування, сторінки' },
     { id: 'providers' as AdminTab, label: 'Постачальники', icon: Building2, badge: providers.length, desc: 'Бренди, кольори, лого' },
     { id: 'models' as AdminTab, label: 'ШІ Моделі', icon: Cpu, badge: models.length, desc: 'Каталог, API, RPG тарифи' },
-    { id: 'api-keys' as AdminTab, label: 'API Ключі & Сервер', icon: Key, badge: null, desc: 'Master key, синхронізація' },
+    { id: 'api-keys' as AdminTab, label: 'API Ключі & Сервер', icon: Key, badge: null, desc: '3 канали (lower, medium, high)' },
   ];
 
   const currentTabTitle = navItems.find(n => n.id === activeTab)?.label || 'Дашборд';
@@ -1793,6 +1846,7 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
                     const tierClasses = getTierClasses(m.tier || 'common');
                     const amMatch = adminApiModels.find(am => am.id === m.apiModelId);
                     const mediaType = inferModelMediaType(m.apiModelId, m.modelType, amMatch?.supportedEndpoints);
+                    const resolvedChannel = m.channelGroup || amMatch?.channelGroup;
 
                     return (
                       <div 
@@ -1813,6 +1867,21 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
                             <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md border ${tierClasses}`}>
                               {m.tier || 'Common'}
                             </span>
+
+                            {resolvedChannel && (
+                              <span
+                                className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md border ${
+                                  resolvedChannel === 'high'
+                                    ? 'bg-amber-950/50 border-amber-800/40 text-amber-300'
+                                    : resolvedChannel === 'medium'
+                                      ? 'bg-sky-950/50 border-sky-800/40 text-sky-300'
+                                      : 'bg-emerald-950/50 border-emerald-800/40 text-emerald-300'
+                                }`}
+                                title={`${SCOUT_CHANNEL_META[resolvedChannel].title} (${SCOUT_CHANNEL_META[resolvedChannel].priceRange})`}
+                              >
+                                {SCOUT_CHANNEL_META[resolvedChannel].shortBadge}
+                              </span>
+                            )}
 
                             {mediaType === 'image' && (
                               <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-950/60 border border-violet-800/40 text-violet-300">
@@ -2059,116 +2128,194 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
           )}
 
           {/* TAB 4: API KEYS & SERVER */}
-          {activeTab === 'api-keys' && (
-            <div className="space-y-6 animate-fadeIn">
-              <div className="bg-[#242320] p-5 sm:p-6 rounded-3xl border border-[#363430]">
-                <div className="flex items-center gap-2.5 mb-2">
-                  <div className="p-2 rounded-xl bg-[#3A2A22] text-[#CC785C]">
-                    <Key size={18} />
+          {activeTab === 'api-keys' && (() => {
+            const channelOrder: ChannelGroup[] = ['lower', 'medium', 'high'];
+            const activeChannelsCount = channelOrder.filter((g) => Boolean(adminChannelKeys[g].trim())).length;
+
+            return (
+              <div className="space-y-6 animate-fadeIn">
+                <div className="bg-[#242320] p-5 sm:p-6 rounded-3xl border border-[#363430]">
+                  <div className="flex items-center gap-2.5 mb-2">
+                    <div className="p-2 rounded-xl bg-[#3A2A22] text-[#CC785C]">
+                      <Key size={18} />
+                    </div>
+                    <div>
+                      <h2 className="text-base sm:text-lg font-bold text-[#ECE8E1]">API Ключі каналів (scout-ai.pp.ua)</h2>
+                      <p className="text-xs text-[#8E8B83]">
+                        Введіть ключі трьох тарифних каналів сайту (<span className="font-mono text-[#C5C2BA]">lower</span>, <span className="font-mono text-[#C5C2BA]">medium</span>, <span className="font-mono text-[#C5C2BA]">high</span>) для завантаження та об’єднання всіх моделей
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-base sm:text-lg font-bold text-[#ECE8E1]">Master API Key (Шлюз моделей)</h2>
-                    <p className="text-xs text-[#8E8B83]">
-                      Ключ адміністратора для вивантаження та синхронізації каталогу OpenRouter / AI Studio
+
+                  <div className="mt-4 space-y-3.5">
+                    {channelOrder.map((group) => {
+                      const meta = SCOUT_CHANNEL_META[group];
+                      const stat = channelStats[group];
+                      const isVisible = showChannelKeys[group];
+                      const accentClasses =
+                        group === 'high'
+                          ? 'bg-amber-950/45 text-amber-300 border-amber-800/40'
+                          : group === 'medium'
+                            ? 'bg-sky-950/45 text-sky-300 border-sky-800/40'
+                            : 'bg-emerald-950/45 text-emerald-300 border-emerald-800/40';
+
+                      return (
+                        <div
+                          key={group}
+                          className="p-3.5 sm:p-4 rounded-2xl bg-[#1C1B18] border border-[#32302B] space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs sm:text-sm font-semibold text-[#ECE8E1]">
+                                {meta.title}
+                              </span>
+                              <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md border ${accentClasses}`}>
+                                {meta.priceRange} · націнка {meta.markup}
+                              </span>
+                            </div>
+
+                            {stat && (
+                              stat.ok ? (
+                                <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-950/50 border border-emerald-800/40 text-emerald-300">
+                                  {stat.count} моделей
+                                </span>
+                              ) : (
+                                <span
+                                  className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-red-950/50 border border-red-800/40 text-red-300 truncate max-w-[200px]"
+                                  title={stat.error}
+                                >
+                                  Помилка: {stat.error}
+                                </span>
+                              )
+                            )}
+                          </div>
+
+                          <div className="relative">
+                            <input
+                              type={isVisible ? 'text' : 'password'}
+                              className="w-full px-4 py-2.5 pr-11 border border-[#3A3834] bg-[#161512] text-[#ECE8E1] rounded-xl focus:outline-none focus:border-[#CC785C] text-xs sm:text-sm font-mono"
+                              placeholder={`sk-... (ключ каналу ${group})`}
+                              value={adminChannelKeys[group]}
+                              onChange={(e) =>
+                                setAdminChannelKeys((prev) => ({
+                                  ...prev,
+                                  [group]: e.target.value,
+                                }))
+                              }
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowChannelKeys((prev) => ({
+                                  ...prev,
+                                  [group]: !prev[group],
+                                }))
+                              }
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#7E7B74] hover:text-[#ECE8E1] transition-colors"
+                              title={isVisible ? 'Приховати ключ' : 'Показати ключ'}
+                            >
+                              {isVisible ? <EyeOff size={17} /> : <Eye size={17} />}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        onClick={handleLoadAdminModels}
+                        disabled={isTestingKey}
+                        className="bg-[#CC785C] hover:bg-[#D97757] disabled:opacity-50 text-white px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold transition-all shadow-md active:scale-95 flex items-center gap-2"
+                      >
+                        {isTestingKey ? (
+                          <>
+                            <RefreshCw size={15} className="animate-spin" />
+                            <span>Синхронізація 3 каналів...</span>
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw size={15} />
+                            <span>Завантажити моделі з API</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          saveAdminChannelKeys(adminChannelKeys);
+                          setKeyStatusMessage({
+                            type: 'success',
+                            text: `Усі введені ключі каналів (${activeChannelsCount} з 3) збережено локально`,
+                          });
+                        }}
+                        className="bg-[#2E2D29] hover:bg-[#383631] text-[#ECE8E1] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border border-[#3E3C36] transition-colors"
+                      >
+                        Зберегти всі ключі
+                      </button>
+                    </div>
+
+                    {keyStatusMessage && (
+                      <div
+                        className={`mt-3 p-3.5 rounded-2xl text-xs flex items-center gap-2.5 border ${
+                          keyStatusMessage.type === 'success'
+                            ? 'bg-emerald-950/30 text-emerald-300 border-emerald-800/40'
+                            : keyStatusMessage.type === 'warning'
+                              ? 'bg-amber-950/30 text-amber-300 border-amber-800/40'
+                              : 'bg-red-950/30 text-red-300 border-red-800/40'
+                        }`}
+                      >
+                        {keyStatusMessage.type === 'success' ? (
+                          <CheckCircle2 size={16} className="shrink-0" />
+                        ) : (
+                          <AlertCircle size={16} className="shrink-0" />
+                        )}
+                        <span>{keyStatusMessage.text}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-[#242320] p-5 rounded-3xl border border-[#363430]">
+                    <h3 className="text-sm font-bold text-[#ECE8E1] mb-2 flex items-center gap-2">
+                      <Globe size={16} className="text-[#CC785C]" />
+                      <span>Статус підключення API</span>
+                    </h3>
+                    <div className="space-y-2 text-xs text-[#8E8B83]">
+                      <div className="flex justify-between py-1 border-b border-[#2E2C28]">
+                        <span>Шлюз API:</span>
+                        <span className="font-mono text-[#ECE8E1]">Scout AI (New API v1)</span>
+                      </div>
+                      <div className="flex justify-between py-1 border-b border-[#2E2C28]">
+                        <span>Активних каналів:</span>
+                        <span className="font-mono text-[#ECE8E1]">{activeChannelsCount} / 3</span>
+                      </div>
+                      <div className="flex justify-between py-1 border-b border-[#2E2C28]">
+                        <span>Унікальних моделей:</span>
+                        <span className="font-mono text-[#ECE8E1]">{adminApiModels.length}</span>
+                      </div>
+                      <div className="flex justify-between items-center py-1">
+                        <span>Розподіл по каналах:</span>
+                        <span className="font-mono text-[11px] text-[#C5C2BA]">
+                          L:{channelStats.lower?.count ?? '—'} · M:{channelStats.medium?.count ?? '—'} · H:{channelStats.high?.count ?? '—'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#242320] p-5 rounded-3xl border border-[#363430]">
+                    <h3 className="text-sm font-bold text-[#ECE8E1] mb-2 flex items-center gap-2">
+                      <Shield size={16} className="text-[#CC785C]" />
+                      <span>Безпека та конфіденційність</span>
+                    </h3>
+                    <p className="text-xs text-[#8E8B83] leading-relaxed">
+                      Ключі всіх трьох каналів (lower, medium, high) зберігаються виключно в локальному сховищі браузера адміністратора і не потрапляють у публічні колекції. Запити та статистика користування надсилаються у Firebase для контролю якості та аналітики.
                     </p>
                   </div>
                 </div>
-
-                <div className="mt-4 space-y-3">
-                  <div className="relative">
-                    <input 
-                      type={showApiKey ? 'text' : 'password'}
-                      className="w-full px-4 py-3 pr-12 border border-[#3A3834] bg-[#1B1A17] text-[#ECE8E1] rounded-2xl focus:outline-none focus:border-[#CC785C] text-sm font-mono" 
-                      placeholder="sk-or-v1-..." 
-                      value={adminApiKey} 
-                      onChange={e => setAdminApiKey(e.target.value)} 
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKey(!showApiKey)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#7E7B74] hover:text-[#ECE8E1] transition-colors"
-                    >
-                      {showApiKey ? <EyeOff size={18} /> : <Eye size={18} />}
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button 
-                      onClick={handleLoadAdminModels} 
-                      disabled={isTestingKey}
-                      className="bg-[#CC785C] hover:bg-[#D97757] disabled:opacity-50 text-white px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold transition-all shadow-md active:scale-95 flex items-center gap-2"
-                    >
-                      {isTestingKey ? (
-                        <>
-                          <RefreshCw size={15} className="animate-spin" />
-                          <span>Синхронізація...</span>
-                        </>
-                      ) : (
-                        <>
-                          <RefreshCw size={15} />
-                          <span>Завантажити моделі з API</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        localStorage.setItem('adminApiKey', adminApiKey.trim());
-                        setKeyStatusMessage({ type: 'success', text: 'Ключ збережено в локальному сховищі' });
-                      }}
-                      className="bg-[#2E2D29] hover:bg-[#383631] text-[#ECE8E1] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-medium border border-[#3E3C36] transition-colors"
-                    >
-                      Зберегти ключ
-                    </button>
-                  </div>
-
-                  {keyStatusMessage && (
-                    <div className={`mt-3 p-3.5 rounded-2xl text-xs flex items-center gap-2.5 border ${
-                      keyStatusMessage.type === 'success' 
-                        ? 'bg-emerald-950/30 text-emerald-300 border-emerald-800/40' 
-                        : 'bg-red-950/30 text-red-300 border-red-800/40'
-                    }`}>
-                      {keyStatusMessage.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-                      <span>{keyStatusMessage.text}</span>
-                    </div>
-                  )}
-                </div>
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-[#242320] p-5 rounded-3xl border border-[#363430]">
-                  <h3 className="text-sm font-bold text-[#ECE8E1] mb-2 flex items-center gap-2">
-                    <Globe size={16} className="text-[#CC785C]" />
-                    <span>Статус підключення API</span>
-                  </h3>
-                  <div className="space-y-2 text-xs text-[#8E8B83]">
-                    <div className="flex justify-between py-1 border-b border-[#2E2C28]">
-                      <span>Шлюз API:</span>
-                      <span className="font-mono text-[#ECE8E1]">OpenRouter v1</span>
-                    </div>
-                    <div className="flex justify-between py-1 border-b border-[#2E2C28]">
-                      <span>Завантажено моделей:</span>
-                      <span className="font-mono text-[#ECE8E1]">{adminApiModels.length}</span>
-                    </div>
-                    <div className="flex justify-between py-1">
-                      <span>Режим генерації:</span>
-                      <span className="font-semibold text-emerald-400">Non-streaming (Free tier friendly)</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-[#242320] p-5 rounded-3xl border border-[#363430]">
-                  <h3 className="text-sm font-bold text-[#ECE8E1] mb-2 flex items-center gap-2">
-                    <Shield size={16} className="text-[#CC785C]" />
-                    <span>Безпека та конфіденційність</span>
-                  </h3>
-                  <p className="text-xs text-[#8E8B83] leading-relaxed">
-                    Ключі користувачів зберігаються виключно в безпечному локальному сховищі браузера (BYOK). Запити та статистика автоматично надсилаються у Firebase для контролю якості та аналітики.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB 5: USERS (With Avatars, Delete, Block, Copy, and Numbered Pagination) */}
           {activeTab === 'users' && (
@@ -4108,7 +4255,7 @@ export function AdminPanel({ onClose, apiModels = [], currentUser }: AdminPanelP
           agent={editingAgent}
           apiModels={adminApiModels}
           catalogModels={models}
-          adminApiKey={adminApiKey}
+          adminApiKey={hasAnyAdminKey ? 'configured' : ''}
           onRefreshApiModels={handleLoadAdminModels}
           isRefreshingModels={isTestingKey}
           onClose={() => { setIsAddingAgent(false); setEditingAgent(null); }}
@@ -4609,6 +4756,9 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
   const [providerId, setProviderId] = useState(model?.providerId || (providers[0]?.id || ''));
   const [tier, setTier] = useState(model?.tier || 'common');
   const [modelType, setModelType] = useState<ModelMediaType>(initialType);
+  const [channelGroup, setChannelGroup] = useState<ChannelGroup | ''>(
+    model?.channelGroup || initialApiMatch?.channelGroup || ''
+  );
 
   const [inputModalities, setInputModalities] = useState<ModelModality[]>(
     Array.isArray(model?.inputModalities) && model.inputModalities.length > 0
@@ -4705,12 +4855,19 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 setModelType(nextType);
                 if (!model) {
                   applyAutoDetect(val, nextType, found);
+                  const detectedGroup = found?.channelGroup || '';
+                  setChannelGroup(detectedGroup);
+                  if (detectedGroup === 'high') setTier('epic');
+                  else if (detectedGroup === 'medium') setTier('rare');
+                  else if (detectedGroup === 'lower') setTier('common');
                 }
               }}
             >
               <option value="" disabled>Оберіть модель зі списку доступних</option>
               {apiModels.map((m: Model) => (
-                <option key={m.id} value={m.id}>{m.name} ({m.id})</option>
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.id}){m.channelGroup ? ` · [${m.channelGroup}]` : ''}
+                </option>
               ))}
             </select>
           </div>
@@ -4934,6 +5091,35 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
 
         <div>
           <label className="block text-xs font-semibold text-[#9E9A92] uppercase tracking-wider mb-1.5">
+            Канал на scout-ai.pp.ua
+          </label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(
+              [
+                { id: '', label: 'Авто' },
+                { id: 'lower', label: SCOUT_CHANNEL_META.lower.shortBadge },
+                { id: 'medium', label: SCOUT_CHANNEL_META.medium.shortBadge },
+                { id: 'high', label: SCOUT_CHANNEL_META.high.shortBadge },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id || 'auto'}
+                type="button"
+                onClick={() => setChannelGroup(opt.id)}
+                className={`py-2 px-2.5 rounded-xl border text-xs font-mono font-medium transition-all ${
+                  channelGroup === opt.id
+                    ? 'bg-[#CC785C]/20 border-[#CC785C] text-[#FAF8F5] shadow-xs'
+                    : 'bg-[#1B1A17] border-[#383632] text-[#9E9A92] hover:text-[#ECE8E1]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-[#9E9A92] uppercase tracking-wider mb-1.5">
             Повний опис ціни
           </label>
           <input 
@@ -4978,6 +5164,7 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 providerId,
                 tier,
                 modelType,
+                channelGroup: channelGroup || undefined,
                 inputModalities,
                 outputModalities,
                 contextLength: contextLength.trim() || undefined,
@@ -5017,15 +5204,19 @@ function AgentFormModal({
   onClose: () => void;
   onSave: (agentData: Omit<Agent, 'id'>) => Promise<void>;
 }) {
-  // Combine unique models from New API (/models) and Firestore catalog
+  // Combine unique models from New API (/models) across all 3 channels and Firestore catalog
   const availableModels = useMemo(() => {
     const map = new Map<string, { id: string; label: string }>();
     for (const m of apiModels || []) {
-      if (m.id) map.set(m.id, { id: m.id, label: m.name || m.id });
+      if (m.id) {
+        const chTag = m.channelGroup ? ` [${m.channelGroup}]` : '';
+        map.set(m.id, { id: m.id, label: `${m.name || m.id}${chTag}` });
+      }
     }
     for (const cm of catalogModels || []) {
       if (cm.apiModelId && !map.has(cm.apiModelId)) {
-        map.set(cm.apiModelId, { id: cm.apiModelId, label: `${cm.name} (${cm.apiModelId})` });
+        const chTag = cm.channelGroup ? ` [${cm.channelGroup}]` : '';
+        map.set(cm.apiModelId, { id: cm.apiModelId, label: `${cm.name} (${cm.apiModelId})${chTag}` });
       }
     }
     return Array.from(map.values());

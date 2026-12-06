@@ -13,7 +13,16 @@ import { CouponCardModal } from './components/CouponCardModal';
 import { AppPreloader } from './components/AppPreloader';
 import { ModelDetailsSheet } from './components/ModelDetailsSheet';
 import { Provider, AiModel, Agent } from './types';
-import { fetchModels, fetchApiBalance, ApiBalanceInfo, Model, inferModelMediaType } from './lib/api';
+import {
+  fetchModels,
+  fetchModelsFromChannels,
+  getSavedAdminChannelKeys,
+  mergeChannelModels,
+  fetchApiBalance,
+  ApiBalanceInfo,
+  Model,
+  inferModelMediaType
+} from './lib/api';
 import { 
   getProviders, getModels, trackUserSession, subscribeToCurrentUser, getOrInitClientId,
   TopupRequest, UserCoupon, subscribeUserCoupons, subscribeToTopups,
@@ -250,12 +259,18 @@ export default function App() {
   }, [apiKey]);
 
   useEffect(() => {
+    const savedAdminKeys = getSavedAdminChannelKeys();
+    const hasAdminChannelKeys = Boolean(savedAdminKeys.lower || savedAdminKeys.medium || savedAdminKeys.high);
+
     if (apiKey) {
       loadApiModels(apiKey);
       refreshApiBalance(true, apiKey);
     } else {
       setApiBalance(null);
       setBalanceError(null);
+      if (hasAdminChannelKeys) {
+        loadApiModels('');
+      }
     }
   }, [apiKey, refreshApiBalance]);
 
@@ -282,8 +297,30 @@ export default function App() {
 
   const loadApiModels = async (key: string) => {
     try {
-      const apiM = await fetchModels(key);
-      setApiModels(apiM);
+      const savedChannels = getSavedAdminChannelKeys();
+      const trimmedUserKey = (key || '').trim();
+      const batches: Array<{ group?: 'lower' | 'medium' | 'high'; models: Model[] }> = [];
+
+      const [channelRes, userRes] = await Promise.allSettled([
+        fetchModelsFromChannels(savedChannels),
+        trimmedUserKey &&
+        trimmedUserKey !== savedChannels.lower.trim() &&
+        trimmedUserKey !== savedChannels.medium.trim() &&
+        trimmedUserKey !== savedChannels.high.trim()
+          ? fetchModels(trimmedUserKey)
+          : Promise.resolve([] as Model[])
+      ]);
+
+      if (channelRes.status === 'fulfilled' && channelRes.value.models.length > 0) {
+        batches.push({ models: channelRes.value.models });
+      }
+      if (userRes.status === 'fulfilled' && userRes.value.length > 0) {
+        batches.push({ models: userRes.value });
+      }
+
+      if (batches.length > 0) {
+        setApiModels(mergeChannelModels(batches));
+      }
     } catch (error) {
       console.error("Error loading models from API", error);
     }
@@ -532,9 +569,7 @@ export default function App() {
   });
 
   const enrichedChatModels = models.length > 0
-    ? sortModelsByRankAndPrice(
-        models.filter(m => !apiKey || apiModels.length === 0 || apiModels.some(am => am.id === m.apiModelId))
-      ).map(m => {
+    ? sortModelsByRankAndPrice(models).map(m => {
         const prov = providers.find(p => p.id === m.providerId);
         const amMatch = apiModels.find(am => am.id === m.apiModelId);
         return {
@@ -1476,6 +1511,7 @@ export default function App() {
             loadData();
           }} 
           apiModels={apiModels}
+          onApiModelsUpdated={setApiModels}
           currentUser={tgUser}
         />
       )}

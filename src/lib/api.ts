@@ -1,11 +1,40 @@
-import { MediaAttachment, ModelMediaType, ModelModality } from '../types';
+import { MediaAttachment, ModelMediaType, ModelModality, ChannelGroup } from '../types';
 import { createTinyImageThumbnail, saveTempMediaBlob } from './mediaCache';
+
+export type { ChannelGroup };
 
 const BASE_URLS = [
   'https://scout-ai.pp.ua/v1'
 ];
 
 export const DEFAULT_SEARCH_URL = 'https://search-engine-el09.onrender.com/search';
+
+export const SCOUT_CHANNEL_META: Record<
+  ChannelGroup,
+  { label: string; title: string; priceRange: string; markup: string; shortBadge: string }
+> = {
+  lower: {
+    label: 'lower',
+    title: 'Канал 1 · lower (Дешеві моделі)',
+    priceRange: 'до 120 грн',
+    markup: '×2',
+    shortBadge: 'lower · ×2',
+  },
+  medium: {
+    label: 'medium',
+    title: 'Канал 2 · medium (Середні моделі)',
+    priceRange: '120–300 грн',
+    markup: '×1.5',
+    shortBadge: 'medium · ×1.5',
+  },
+  high: {
+    label: 'high',
+    title: 'Канал 3 · high (Дорогі моделі)',
+    priceRange: 'від 300 грн',
+    markup: '×1.2',
+    shortBadge: 'high · ×1.2',
+  },
+};
 
 export interface Message {
   id: string;
@@ -27,6 +56,8 @@ export interface Model {
   contextLength?: string;
   inputModalities?: ModelModality[];
   outputModalities?: ModelModality[];
+  channelGroup?: ChannelGroup;
+  channelGroups?: ChannelGroup[];
 }
 
 export interface ChatRequestOptions {
@@ -583,6 +614,150 @@ export async function fetchModels(apiKey: string): Promise<Model[]> {
     console.error("Помилка завантаження моделей:", error);
     throw error;
   }
+}
+
+export interface ChannelSyncStat {
+  count: number;
+  ok: boolean;
+  error?: string;
+}
+
+export function getSavedAdminChannelKeys(): Record<ChannelGroup, string> {
+  if (typeof window === 'undefined') {
+    return { lower: '', medium: '', high: '' };
+  }
+  try {
+    const lower =
+      localStorage.getItem('adminApiKeyLower') ||
+      localStorage.getItem('adminApiKey') ||
+      localStorage.getItem('app_api_key') ||
+      '';
+    const medium = localStorage.getItem('adminApiKeyMedium') || '';
+    const high = localStorage.getItem('adminApiKeyHigh') || '';
+    return { lower, medium, high };
+  } catch {
+    return { lower: '', medium: '', high: '' };
+  }
+}
+
+export function saveAdminChannelKeys(keys: Record<ChannelGroup, string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const lower = (keys.lower || '').trim();
+    const medium = (keys.medium || '').trim();
+    const high = (keys.high || '').trim();
+    localStorage.setItem('adminApiKeyLower', lower);
+    localStorage.setItem('adminApiKey', lower); // backwards compatibility
+    localStorage.setItem('adminApiKeyMedium', medium);
+    localStorage.setItem('adminApiKeyHigh', high);
+  } catch (e) {
+    console.warn('Could not persist admin channel keys:', e);
+  }
+}
+
+export function mergeChannelModels(
+  batches: Array<{ group?: ChannelGroup; models: Model[] }>
+): Model[] {
+  const byId = new Map<string, Model>();
+
+  for (const batch of batches) {
+    for (const m of batch.models) {
+      if (!m?.id) continue;
+      const existing = byId.get(m.id);
+      const groupTag = batch.group || m.channelGroup;
+
+      if (!existing) {
+        byId.set(m.id, {
+          ...m,
+          ...(groupTag ? { channelGroup: groupTag } : {}),
+          ...(groupTag ? { channelGroups: [groupTag] } : m.channelGroups ? { channelGroups: m.channelGroups } : {})
+        });
+      } else {
+        const mergedGroups: ChannelGroup[] = Array.from(
+          new Set([
+            ...(existing.channelGroups || (existing.channelGroup ? [existing.channelGroup] : [])),
+            ...(m.channelGroups || (groupTag ? [groupTag] : []))
+          ])
+        );
+        const mergedEndpoints = Array.from(
+          new Set([...(existing.supportedEndpoints || []), ...(m.supportedEndpoints || [])])
+        );
+        const mergedInputs = Array.from(
+          new Set([...(existing.inputModalities || []), ...(m.inputModalities || [])])
+        );
+        const mergedOutputs = Array.from(
+          new Set([...(existing.outputModalities || []), ...(m.outputModalities || [])])
+        );
+
+        byId.set(m.id, {
+          ...existing,
+          ...m,
+          supportedEndpoints: mergedEndpoints.length > 0 ? mergedEndpoints : undefined,
+          inputModalities: mergedInputs.length > 0 ? mergedInputs : undefined,
+          outputModalities: mergedOutputs.length > 0 ? mergedOutputs : undefined,
+          contextLength: existing.contextLength || m.contextLength,
+          channelGroup: existing.channelGroup || groupTag,
+          ...(mergedGroups.length > 0 ? { channelGroups: mergedGroups } : {})
+        });
+      }
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Fetches /v1/models in parallel across all configured scout-ai.pp.ua channels (lower, medium, high)
+ * and merges/deduplicates models while tracking per-channel counts and errors.
+ */
+export async function fetchModelsFromChannels(
+  keys: Partial<Record<ChannelGroup, string>>
+): Promise<{
+  models: Model[];
+  perChannel: Partial<Record<ChannelGroup, ChannelSyncStat>>;
+}> {
+  const order: ChannelGroup[] = ['lower', 'medium', 'high'];
+  const activeEntries = order
+    .map((group) => ({ group, apiKey: (keys[group] || '').trim() }))
+    .filter((entry) => Boolean(entry.apiKey));
+
+  if (activeEntries.length === 0) {
+    return { models: [], perChannel: {} };
+  }
+
+  const results = await Promise.allSettled(
+    activeEntries.map(async (entry) => ({
+      group: entry.group,
+      models: await fetchModels(entry.apiKey)
+    }))
+  );
+
+  const perChannel: Partial<Record<ChannelGroup, ChannelSyncStat>> = {};
+  const successfulBatches: Array<{ group: ChannelGroup; models: Model[] }> = [];
+  let firstError: Error | null = null;
+
+  results.forEach((res, idx) => {
+    const group = activeEntries[idx].group;
+    if (res.status === 'fulfilled') {
+      perChannel[group] = { count: res.value.models.length, ok: true };
+      successfulBatches.push(res.value);
+    } else {
+      const msg = res.reason?.message || 'Помилка завантаження';
+      perChannel[group] = { count: 0, ok: false, error: msg };
+      if (!firstError) {
+        firstError = res.reason instanceof Error ? res.reason : new Error(msg);
+      }
+    }
+  });
+
+  if (successfulBatches.length === 0 && firstError) {
+    throw firstError;
+  }
+
+  return {
+    models: mergeChannelModels(successfulBatches),
+    perChannel
+  };
 }
 
 export const SCOUT_QUOTA_PER_UNIT = 500000;
