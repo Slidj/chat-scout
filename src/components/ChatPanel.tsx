@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { 
   ArrowUp, Sparkles, X, ChevronDown, Plus, Mic, MicOff, ArrowLeft, ArrowDown,
   Camera, Image as ImageIcon, FileText, FolderPlus, Globe, Paperclip, Clock,
-  Square, History, Trash2, MessageSquare, Mail, Bot, Film
+  Square, History, Trash2, MessageSquare, Mail, Bot, Film, Loader2, AlertCircle
 } from 'lucide-react';
 import {
   Message,
@@ -12,9 +12,11 @@ import {
   inferModelMediaType,
   ChannelGroup
 } from '../lib/api';
-import { Agent, ModelMediaType } from '../types';
+import { Agent, ChatAttachment, ModelMediaType } from '../types';
 import { ChatMessage } from './ChatMessage';
 import { ChatModelSelectorSheet } from './ChatModelSelectorSheet';
+import { CameraCaptureModal } from './CameraCaptureModal';
+import { processUploadedFile, formatFileSize } from '../lib/attachments';
 import { resolveColorToHex } from '../lib/utils';
 import { cleanupExpiredMediaCache } from '../lib/mediaCache';
 import { 
@@ -77,6 +79,11 @@ export function ChatPanel({
   const [toolStatus, setToolStatus] = useState<string | null>(null);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isAddSheetOpen, setIsAddSheetOpen] = useState(false);
+  const [shouldRenderAddSheet, setShouldRenderAddSheet] = useState(false);
+  const [isAddSheetVisible, setIsAddSheetVisible] = useState(false);
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [isProcessingAttachment, setIsProcessingAttachment] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   
   // Chat Session & Persistence state (Real-time Firestore + 3-day auto-expiry retention)
@@ -139,10 +146,40 @@ export function ChatPanel({
   const mainScrollRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const photosInputRef = useRef<HTMLInputElement>(null);
+  const filesInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<any>(null);
   const micNoticeTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isAddSheetOpen) {
+      setShouldRenderAddSheet(true);
+      const raf = requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setIsAddSheetVisible(true);
+        });
+      });
+      return () => cancelAnimationFrame(raf);
+    } else {
+      setIsAddSheetVisible(false);
+      const timer = window.setTimeout(() => {
+        setShouldRenderAddSheet(false);
+      }, 280);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isAddSheetOpen]);
+
+  useEffect(() => {
+    if (!isAddSheetOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsAddSheetOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAddSheetOpen]);
 
   const activeModelObj = apiModels.find(m => m.id === selectedModel);
 
@@ -397,7 +434,8 @@ export function ChatPanel({
   };
 
   const handleSendMessage = async () => {
-    if (!inputValue.trim() || !apiKey || !effectiveModel || isLoading) return;
+    const trimmedText = inputValue.trim();
+    if ((!trimmedText && pendingAttachments.length === 0) || isProcessingAttachment || !apiKey || !effectiveModel || isLoading) return;
 
     // Abort any previous request & stop fluid loop
     if (abortControllerRef.current) {
@@ -405,16 +443,19 @@ export function ChatPanel({
     }
     stopFluidLoop();
 
-    const userText = inputValue.trim();
+    const attachmentsToSend = [...pendingAttachments];
+    const userText = trimmedText;
     const newUserMessage: Message = {
       id: Date.now().toString(),
       role: 'user',
       text: userText,
+      ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
     };
 
     const newHistory = [...messages, newUserMessage];
     setMessages(newHistory);
     setInputValue('');
+    setPendingAttachments([]);
     setIsComposerFocused(false);
     setIsDropdownOpen(false);
     if (recognitionRef.current && isListening) {
@@ -429,7 +470,12 @@ export function ChatPanel({
     }
 
     // Persist immediately with initial prompt
-    const chatTitle = currentTitle === 'Новий чат' ? userText.slice(0, 45) : currentTitle;
+    const defaultAttachmentTitle = attachmentsToSend[0]?.name
+      ? `Файл: ${attachmentsToSend[0].name.slice(0, 35)}`
+      : 'Діалог';
+    const chatTitle = currentTitle === 'Новий чат'
+      ? (userText.slice(0, 45) || defaultAttachmentTitle)
+      : currentTitle;
     persistChat(newHistory, chatTitle);
 
     const newModelId = (Date.now() + 1).toString();
@@ -463,17 +509,26 @@ export function ChatPanel({
     let latestYoutubeUrls: string[] = [];
     setToolStatus(null);
 
+    const promptForMedia = [
+      userText,
+      ...attachmentsToSend
+        .map((a) => (a.extractedText ? `[${a.name}]: ${a.extractedText.slice(0, 1500)}` : ''))
+        .filter(Boolean),
+    ]
+      .filter(Boolean)
+      .join('\n\n') || 'Згенеруй за прикріпленими даними';
+
     try {
       let finalAssistantMessage: Message;
 
       if (effectiveModelType === 'image' || effectiveModelType === 'video') {
         const mediaResult = effectiveModelType === 'video'
-          ? await generateMediaVideo(apiKey, effectiveModel, userText, abortController.signal, {
+          ? await generateMediaVideo(apiKey, effectiveModel, promptForMedia, abortController.signal, {
               systemPrompt: activeAgent?.systemPrompt,
               onStatusChange: (status) => setToolStatus(status),
               channelGroup: effectiveChannelGroup
             })
-          : await generateMediaImage(apiKey, effectiveModel, userText, abortController.signal, {
+          : await generateMediaImage(apiKey, effectiveModel, promptForMedia, abortController.signal, {
               systemPrompt: activeAgent?.systemPrompt,
               onStatusChange: (status) => setToolStatus(status),
               channelGroup: effectiveChannelGroup
@@ -512,6 +567,7 @@ export function ChatPanel({
                 youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
                 channelGroup: effectiveChannelGroup,
+                ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
                   latestSearchQueries = queries;
@@ -534,8 +590,11 @@ export function ChatPanel({
                   setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
-            : effectiveChannelGroup
-              ? { channelGroup: effectiveChannelGroup }
+            : (effectiveChannelGroup || attachmentsToSend.length > 0)
+              ? {
+                  ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
+                  ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+                }
               : undefined
         );
 
@@ -559,11 +618,12 @@ export function ChatPanel({
       persistChat(finalHistory, chatTitle);
 
       const durationMs = Date.now() - startTime;
+      const snippetSource = userText || attachmentsToSend.map((a) => `[${a.name}]`).join(', ');
       logQueryEvent({
         userId: currentUser?.id ? String(currentUser.id) : getOrInitClientId(),
         userName: currentUser?.first_name || (currentUser?.username ? `@${currentUser.username}` : 'Web User'),
         modelId: activeAgent ? `${activeAgent.name} (${effectiveModel})` : effectiveModel,
-        promptSnippet: userText.slice(0, 100),
+        promptSnippet: snippetSource.slice(0, 100),
         durationMs,
         status: 'success'
       });
@@ -579,12 +639,13 @@ export function ChatPanel({
       }
       console.error(error);
       const durationMs = Date.now() - startTime;
+      const snippetSource = userText || attachmentsToSend.map((a) => `[${a.name}]`).join(', ');
       
       logQueryEvent({
         userId: currentUser?.id ? String(currentUser.id) : getOrInitClientId(),
         userName: currentUser?.first_name || (currentUser?.username ? `@${currentUser.username}` : 'Web User'),
         modelId: activeAgent ? `${activeAgent.name} (${effectiveModel})` : effectiveModel,
-        promptSnippet: userText.slice(0, 100),
+        promptSnippet: snippetSource.slice(0, 100),
         durationMs,
         status: 'error',
         errorMessage: error.message
@@ -708,6 +769,7 @@ export function ChatPanel({
                 youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
                 channelGroup: effectiveChannelGroup,
+                ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
                   latestSearchQueries = queries;
@@ -730,8 +792,11 @@ export function ChatPanel({
                   setMessages(prev => prev.map(m => m.id === modelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
-            : effectiveChannelGroup
-              ? { channelGroup: effectiveChannelGroup }
+            : (effectiveChannelGroup || lastUserMessage.attachments?.length)
+              ? {
+                  ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
+                  ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
+                }
               : undefined
         );
 
@@ -797,6 +862,7 @@ export function ChatPanel({
     chatCreatedAtRef.current = Date.now();
     setCurrentTitle('Новий чат');
     setMessages([]);
+    setPendingAttachments([]);
     setToolStatus(null);
     setIsHistoryOpen(false);
   };
@@ -805,6 +871,7 @@ export function ChatPanel({
     handleStopGenerating();
     setCurrentChatId(chat.id);
     setMessages(chat.messages || []);
+    setPendingAttachments([]);
     setCurrentTitle(chat.title || 'Чат');
     setToolStatus(null);
     chatCreatedAtRef.current = typeof chat.createdAt === 'number' 
@@ -847,15 +914,6 @@ export function ChatPanel({
     }
   };
 
-  const handleAttachFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setInputValue((prev) => `${prev} [Файл: ${file.name}] `);
-      setIsAddSheetOpen(false);
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    }
-  };
-
   const showMicNotice = (msg: string) => {
     setMicNotice(msg);
     if (micNoticeTimeoutRef.current) {
@@ -863,7 +921,76 @@ export function ChatPanel({
     }
     micNoticeTimeoutRef.current = window.setTimeout(() => {
       setMicNotice(null);
-    }, 2600);
+    }, 3200);
+  };
+
+  const handleFilesSelected = async (fileList: FileList | File[] | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    const remainingSlots = Math.max(0, 4 - pendingAttachments.length);
+
+    if (remainingSlots === 0) {
+      showMicNotice('Можна прикріпити до 4 файлів до одного повідомлення');
+      return;
+    }
+
+    const slice = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      showMicNotice(`Додано перші ${remainingSlots} з ${files.length} (ліміт 4 файли)`);
+    }
+
+    setIsAddSheetOpen(false);
+    setIsProcessingAttachment(true);
+    setIsComposerFocused(true);
+
+    try {
+      const processed: ChatAttachment[] = [];
+      for (const file of slice) {
+        try {
+          const att = await processUploadedFile(file);
+          processed.push(att);
+          if (att.note) {
+            showMicNotice(att.note);
+          }
+        } catch (err: any) {
+          showMicNotice(err?.message || `Не вдалося обробити ${file.name}`);
+        }
+      }
+
+      if (processed.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...processed].slice(0, 4));
+      }
+    } finally {
+      setIsProcessingAttachment(false);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      void handleFilesSelected(files);
+    }
+    e.target.value = '';
+  };
+
+  const handleRemoveAttachment = (id: string) => {
+    setPendingAttachments((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleCameraTrigger = () => {
+    setIsAddSheetOpen(false);
+    const hasGetUserMedia =
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices) &&
+      typeof navigator.mediaDevices.getUserMedia === 'function';
+
+    if (hasGetUserMedia) {
+      setIsCameraModalOpen(true);
+    } else {
+      photosInputRef.current?.click();
+      showMicNotice('Камера недоступна — відкрито вибір фото');
+    }
   };
 
   const handleToggleVoice = () => {
@@ -937,10 +1064,14 @@ export function ChatPanel({
     }
   };
 
-  const hasInputText = inputValue.trim().length > 0;
+  const hasSendableContent =
+    (inputValue.trim().length > 0 || pendingAttachments.length > 0) &&
+    !isProcessingAttachment;
   const isComposerExpanded =
     isComposerFocused ||
     inputValue.length > 0 ||
+    pendingAttachments.length > 0 ||
+    isProcessingAttachment ||
     isDropdownOpen ||
     isAddSheetOpen ||
     isListening;
@@ -1252,6 +1383,76 @@ export function ChatPanel({
                 : 'rounded-[28px] bg-[#201F1C] border-[#33312D] px-2 py-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.4)] hover:border-[#3F3D38]'
             }`}
           >
+            {/* Pending Attachments Strip */}
+            {(pendingAttachments.length > 0 || isProcessingAttachment) && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-2.5 mb-1.5 border-b border-[#312F2B]/80">
+                {pendingAttachments.map((att) =>
+                  att.kind === 'image' && att.dataUrl ? (
+                    <div
+                      key={att.id}
+                      className="relative shrink-0 w-14 h-14 rounded-xl overflow-hidden border border-[#44413A] bg-[#161513] group/thumb"
+                    >
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="w-full h-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveAttachment(att.id);
+                        }}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 hover:bg-black text-white flex items-center justify-center transition-colors"
+                        aria-label={`Видалити ${att.name}`}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      key={att.id}
+                      className={`relative shrink-0 max-w-[205px] px-2.5 py-2 rounded-xl border flex items-center gap-2 ${
+                        att.note
+                          ? 'bg-[#2B241E] border-amber-700/50 text-[#EDE9DF]'
+                          : 'bg-[#2A2824] border-[#3F3C36] text-[#EDE9DF]'
+                      }`}
+                    >
+                      <div className="w-7 h-7 rounded-lg bg-[#35322D] text-[#CC785C] flex items-center justify-center shrink-0">
+                        {att.note ? <AlertCircle size={14} className="text-amber-400" /> : <FileText size={14} />}
+                      </div>
+                      <div className="min-w-0 pr-1">
+                        <div className="text-xs font-medium truncate">{att.name}</div>
+                        <div className="text-[10px] text-[#9E9A92] truncate">
+                          {formatFileSize(att.size)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveAttachment(att.id);
+                        }}
+                        className="w-5 h-5 rounded-full hover:bg-[#3A3731] text-[#9E9A92] hover:text-white flex items-center justify-center shrink-0 transition-colors"
+                        aria-label={`Видалити ${att.name}`}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )
+                )}
+
+                {isProcessingAttachment && (
+                  <div className="shrink-0 px-3 py-2 rounded-xl bg-[#292723] border border-[#3B3832] flex items-center gap-2 text-xs text-[#C8C3B8]">
+                    <Loader2 size={14} className="animate-spin text-[#CC785C]" />
+                    <span>Читання...</span>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Top Row: [Inline +] [Always-mounted Textarea] [Inline Mic + Send/Stop] */}
             <div className="flex items-center">
               {/* Inline Left '+' Button (visible only in compact resting pill) */}
@@ -1353,9 +1554,9 @@ export function ChatPanel({
                     tabIndex={isComposerExpanded ? -1 : 0}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={handleSendMessage}
-                    disabled={!hasInputText || !apiKey || !effectiveModel}
+                    disabled={!hasSendableContent || !apiKey || !effectiveModel}
                     className={`w-10 h-10 rounded-full flex items-center justify-center transition-all shrink-0 ${
-                      hasInputText && apiKey && effectiveModel
+                      hasSendableContent && apiKey && effectiveModel
                         ? 'bg-[#CC785C] hover:bg-[#D97757] text-white shadow-md active:scale-95'
                         : 'bg-[#2B2926] text-[#6E6B64] cursor-default'
                     }`}
@@ -1461,9 +1662,9 @@ export function ChatPanel({
                         tabIndex={isComposerExpanded ? 0 : -1}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={handleSendMessage}
-                        disabled={!hasInputText || !apiKey || !effectiveModel}
+                        disabled={!hasSendableContent || !apiKey || !effectiveModel}
                         className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
-                          hasInputText && apiKey && effectiveModel
+                          hasSendableContent && apiKey && effectiveModel
                             ? 'bg-[#CC785C] hover:bg-[#D97757] text-white shadow-md active:scale-95'
                             : 'bg-[#2E2C29] text-[#6E6B64] cursor-default'
                         }`}
@@ -1481,14 +1682,43 @@ export function ChatPanel({
         </div>
       </footer>
 
-      {/* Claude "Add to chat" Bottom Action Sheet (Screenshot 3) */}
-      {isAddSheetOpen && (
-        <div 
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
+      {/* Always-mounted file inputs so mobile pickers deliver onChange reliably even after sheet closes */}
+      <input
+        ref={photosInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
+      <input
+        ref={filesInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={handleFileInputChange}
+      />
+
+      {/* Animated Claude "Add to chat" Bottom Action Sheet (Slide up on open, slide down on close) */}
+      {shouldRenderAddSheet && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center"
           onClick={() => setIsAddSheetOpen(false)}
         >
-          <div 
-            className="w-full max-w-lg bg-[#1E1D1A] border-t border-[#363430] rounded-t-3xl p-5 shadow-2xl animate-in slide-in-from-bottom duration-250 flex flex-col space-y-5"
+          {/* Backdrop */}
+          <div
+            className={`fixed inset-0 bg-black/65 backdrop-blur-xs transition-opacity duration-280 ease-out motion-reduce:transition-none ${
+              isAddSheetVisible ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+
+          {/* Sliding Sheet Panel */}
+          <div
+            className={`relative z-10 w-full max-w-lg bg-[#1E1D1A] border-t border-[#363430] rounded-t-3xl p-5 shadow-2xl flex flex-col space-y-5 transform transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+              isAddSheetVisible
+                ? 'translate-y-0 opacity-100'
+                : 'translate-y-full opacity-95'
+            }`}
             onClick={(e) => e.stopPropagation()}
             style={{ paddingBottom: 'calc(1.5rem + var(--safe-bottom, 0px))' }}
           >
@@ -1497,63 +1727,58 @@ export function ChatPanel({
 
             {/* Title & Close */}
             <div className="flex items-center justify-between">
-              <button 
+              <button
+                type="button"
                 onClick={() => setIsAddSheetOpen(false)}
-                className="p-1 rounded-full text-[#9E9A92] hover:text-white"
+                className="p-1.5 -ml-1.5 rounded-full text-[#9E9A92] hover:text-white hover:bg-[#2A2926] transition-colors"
+                aria-label="Закрити"
               >
                 <X size={20} />
               </button>
               <h3 className="text-base font-bold text-[#EDE9DF]">Add to chat</h3>
-              <div className="w-6" />
+              <div className="w-7" />
             </div>
 
-            {/* 3 Action Tiles (Camera, Photos, Files) */}
+            {/* 3 Functional Action Tiles (Camera, Photos, Files) */}
             <div className="grid grid-cols-3 gap-3">
-              <label 
-                className="bg-[#292825] hover:bg-[#33312D] border border-[#383632] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors"
+              <button
+                type="button"
+                onClick={handleCameraTrigger}
+                className="bg-[#292825] hover:bg-[#33312D] active:scale-[0.97] border border-[#383632] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all"
               >
-                <input 
-                  type="file" 
-                  accept="image/*" 
-                  capture="environment"
-                  className="hidden" 
-                  onChange={handleAttachFile} 
-                />
                 <div className="w-11 h-11 rounded-full bg-[#35332F] flex items-center justify-center text-[#EDE9DF]">
                   <Camera size={20} />
                 </div>
                 <span className="text-xs font-medium text-[#EDE9DF]">Camera</span>
-              </label>
+              </button>
 
-              <label 
-                className="bg-[#292825] hover:bg-[#33312D] border border-[#383632] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors"
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddSheetOpen(false);
+                  photosInputRef.current?.click();
+                }}
+                className="bg-[#292825] hover:bg-[#33312D] active:scale-[0.97] border border-[#383632] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all"
               >
-                <input 
-                  type="file" 
-                  accept="image/*" 
-                  className="hidden" 
-                  onChange={handleAttachFile} 
-                />
                 <div className="w-11 h-11 rounded-full bg-[#35332F] flex items-center justify-center text-[#EDE9DF]">
                   <ImageIcon size={20} />
                 </div>
                 <span className="text-xs font-medium text-[#EDE9DF]">Photos</span>
-              </label>
+              </button>
 
-              <label 
-                className="bg-[#292825] hover:bg-[#33312D] border border-[#383632] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors"
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddSheetOpen(false);
+                  filesInputRef.current?.click();
+                }}
+                className="bg-[#292825] hover:bg-[#33312D] active:scale-[0.97] border border-[#383632] rounded-2xl p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-all"
               >
-                <input 
-                  ref={fileInputRef}
-                  type="file" 
-                  className="hidden" 
-                  onChange={handleAttachFile} 
-                />
                 <div className="w-11 h-11 rounded-full bg-[#35332F] flex items-center justify-center text-[#EDE9DF]">
                   <FileText size={20} />
                 </div>
                 <span className="text-xs font-medium text-[#EDE9DF]">Files</span>
-              </label>
+              </button>
             </div>
 
             {/* List Options with Toggles & Chevrons */}
@@ -1635,6 +1860,17 @@ export function ChatPanel({
           </div>
         </div>
       )}
+
+      {/* Camera Capture Modal (with graceful Photos/Files fallbacks when camera is unavailable) */}
+      <CameraCaptureModal
+        isOpen={isCameraModalOpen}
+        onClose={() => setIsCameraModalOpen(false)}
+        onCaptureFile={(file) => {
+          void handleFilesSelected([file]);
+        }}
+        onFallbackPhotos={() => photosInputRef.current?.click()}
+        onFallbackFiles={() => filesInputRef.current?.click()}
+      />
 
       {/* History Slide-over Drawer with smooth transition */}
       <div 

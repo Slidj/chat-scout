@@ -5,7 +5,8 @@ import {
   Image as ImageIcon, AlertCircle, BookOpen, Calculator, Youtube
 } from 'lucide-react';
 import { Message } from '../lib/api';
-import { MediaAttachment } from '../types';
+import { ChatAttachment, MediaAttachment } from '../types';
+import { formatFileSize } from '../lib/attachments';
 import { downloadMediaAsset, getTempMediaObjectUrl } from '../lib/mediaCache';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -152,12 +153,70 @@ function ResolvedMediaCard({
   );
 }
 
+function UserAttachmentImage({
+  att,
+  onExpand,
+}: {
+  att: ChatAttachment;
+  onExpand: (src: string, name: string) => void;
+}) {
+  const [src, setSrc] = useState<string>(att.dataUrl || '');
+
+  useEffect(() => {
+    let active = true;
+    async function resolve() {
+      if (att.dataUrl) {
+        setSrc(att.dataUrl);
+        return;
+      }
+      if (att.localRef) {
+        const localUrl = await getTempMediaObjectUrl(att.localRef);
+        if (active && localUrl) {
+          setSrc(localUrl);
+        }
+      }
+    }
+    resolve();
+    return () => {
+      active = false;
+    };
+  }, [att.dataUrl, att.localRef]);
+
+  if (!src) {
+    return (
+      <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#242320] border border-[#3B3832] text-xs text-[#C8C3B8]">
+        <ImageIcon size={14} className="text-[#CC785C] shrink-0" />
+        <span className="truncate max-w-[180px]">{att.name}</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onExpand(src, att.name)}
+      className="relative group/att overflow-hidden rounded-xl border border-[#44413B] bg-[#1A1917] max-w-[220px] block text-left"
+      title={att.name}
+    >
+      <img
+        src={src}
+        alt={att.name}
+        className="max-h-48 w-auto object-cover block"
+      />
+      <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/65 text-[10px] text-[#EDE9DF] opacity-85 sm:opacity-0 group-hover/att:opacity-100 transition-opacity">
+        {formatFileSize(att.size)}
+      </span>
+    </button>
+  );
+}
+
 export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast, isTyping, onSkipTyping, toolStatus }: ChatMessageProps) {
   const isUser = message.role === 'user';
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [lightboxMedia, setLightboxMedia] = useState<{ src: string; item: MediaAttachment } | null>(null);
+  const [userLightbox, setUserLightbox] = useState<{ src: string; name: string } | null>(null);
 
   const handleCopy = () => {
     const fallbackText = message.text || message.mediaItems?.[0]?.url || '';
@@ -196,21 +255,82 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
   };
 
   if (isUser) {
+    const userAttachments = message.attachments || [];
+    const imageAtts = userAttachments.filter((a) => a.kind === 'image');
+    const fileAtts = userAttachments.filter((a) => a.kind !== 'image');
+
     return (
-      <div className="flex w-full justify-end mb-6 animate-in fade-in slide-in-from-bottom-2 duration-200 group">
-        <div className="relative max-w-[85%] bg-[#2F2E2B] border border-[#3F3D38] text-[#F2EFEB] px-5 py-3.5 rounded-[22px] shadow-xs">
-          <div className="whitespace-pre-wrap text-[16.5px] leading-[1.55] select-text font-normal tracking-[-0.01em]">
-            {message.text}
+      <>
+        <div className="flex w-full justify-end mb-6 animate-in fade-in slide-in-from-bottom-2 duration-200 group">
+          <div className="relative max-w-[85%] bg-[#2F2E2B] border border-[#3F3D38] text-[#F2EFEB] px-5 py-3.5 rounded-[22px] shadow-xs space-y-2.5">
+            {imageAtts.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {imageAtts.map((att) => (
+                  <UserAttachmentImage
+                    key={att.id}
+                    att={att}
+                    onExpand={(src, name) => setUserLightbox({ src, name })}
+                  />
+                ))}
+              </div>
+            )}
+
+            {fileAtts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {fileAtts.map((att) => (
+                  <div
+                    key={att.id}
+                    className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#242320] border border-[#423F39] text-xs text-[#EDE9DF] max-w-full"
+                  >
+                    <FileText size={14} className="text-[#CC785C] shrink-0" />
+                    <span className="truncate max-w-[175px] font-medium">{att.name}</span>
+                    <span className="text-[10.5px] text-[#9E9A92] shrink-0">
+                      {formatFileSize(att.size)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {message.text && (
+              <div className="whitespace-pre-wrap text-[16.5px] leading-[1.55] select-text font-normal tracking-[-0.01em]">
+                {message.text}
+              </div>
+            )}
+            <button
+              onClick={handleCopy}
+              className="absolute -left-9 top-2 opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-[#9E9A92] hover:text-[#EDE9DF] hover:bg-[#252421] transition-all"
+              title="Скопіювати запит"
+            >
+              {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+            </button>
           </div>
-          <button
-            onClick={handleCopy}
-            className="absolute -left-9 top-2 opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-[#9E9A92] hover:text-[#EDE9DF] hover:bg-[#252421] transition-all"
-            title="Скопіювати запит"
-          >
-            {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-          </button>
         </div>
-      </div>
+
+        {userLightbox && (
+          <div
+            className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 animate-in fade-in duration-150"
+            onClick={() => setUserLightbox(null)}
+          >
+            <div className="w-full max-w-3xl flex items-center justify-between mb-3">
+              <span className="text-xs text-[#C8C3B8] truncate pr-4">{userLightbox.name}</span>
+              <button
+                type="button"
+                onClick={() => setUserLightbox(null)}
+                className="p-2 rounded-full bg-[#242320] hover:bg-[#32302C] text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <img
+              src={userLightbox.src}
+              alt={userLightbox.name}
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-full max-h-[82dvh] rounded-2xl object-contain shadow-2xl"
+            />
+          </div>
+        )}
+      </>
     );
   }
 

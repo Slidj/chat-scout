@@ -556,10 +556,34 @@ function sanitizeMessagesForFirestore(messages: any[]): any[] {
         })
       : undefined;
 
+    const safeAttachments = Array.isArray(msg.attachments)
+      ? msg.attachments.map((att: any) => {
+          if (!att || typeof att !== 'object') return att;
+          const rawDataUrl = typeof att.dataUrl === 'string' ? att.dataUrl : '';
+          const safeDataUrl = rawDataUrl.length <= 45000 ? rawDataUrl : undefined;
+          const rawExtracted = typeof att.extractedText === 'string' ? att.extractedText : '';
+          const safeExtractedText = rawExtracted
+            ? (rawExtracted.length > 8000 ? `${rawExtracted.slice(0, 8000)}\n[...скорочено в історії]` : rawExtracted)
+            : undefined;
+          return {
+            id: att.id,
+            kind: att.kind,
+            name: att.name,
+            mimeType: att.mimeType,
+            size: att.size,
+            ...(att.localRef ? { localRef: att.localRef } : {}),
+            ...(safeDataUrl ? { dataUrl: safeDataUrl } : {}),
+            ...(safeExtractedText ? { extractedText: safeExtractedText } : {}),
+            ...(att.note ? { note: att.note } : {})
+          };
+        })
+      : undefined;
+
     return {
       ...msg,
       text: safeText,
-      ...(safeMediaItems ? { mediaItems: safeMediaItems } : {})
+      ...(safeMediaItems ? { mediaItems: safeMediaItems } : {}),
+      ...(safeAttachments ? { attachments: safeAttachments } : {})
     };
   });
 }

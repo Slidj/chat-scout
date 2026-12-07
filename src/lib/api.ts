@@ -1,4 +1,4 @@
-import { MediaAttachment, ModelMediaType, ModelModality, ChannelGroup } from '../types';
+import { MediaAttachment, ChatAttachment, ModelMediaType, ModelModality, ChannelGroup } from '../types';
 import { createTinyImageThumbnail, saveTempMediaBlob } from './mediaCache';
 
 export type { ChannelGroup };
@@ -46,6 +46,7 @@ export interface Message {
   calculations?: string[];
   youtubeUrls?: string[];
   mediaItems?: MediaAttachment[];
+  attachments?: ChatAttachment[];
 }
 
 export interface Model {
@@ -75,6 +76,7 @@ export interface ChatRequestOptions {
   onCalculations?: (items: string[]) => void;
   onYoutubeUrls?: (urls: string[]) => void;
   channelGroup?: ChannelGroup | ChannelGroup[];
+  attachments?: ChatAttachment[];
 }
 
 export const WEB_SEARCH_TOOL = {
@@ -1166,33 +1168,127 @@ export async function fetchBestUserApiBalance(primaryApiKey?: string): Promise<A
  * - Enforces strict alternation (merges consecutive user or assistant messages)
  * - Limits context length to avoid token overflow
  */
-export function sanitizeConversationHistory(history: Message[], currentPrompt: string) {
-  const sanitized: { role: 'user' | 'assistant'; content: string }[] = [];
+function buildAttachmentBlocks(
+  rawText: string,
+  attachments: ChatAttachment[] | undefined,
+  includeImageDataUrls: boolean
+): { text: string; imageUrls: string[] } {
+  const textParts: string[] = [];
+  const trimmed = (rawText || '').trim();
+  if (trimmed) {
+    textParts.push(trimmed);
+  }
 
-  for (const msg of history) {
-    const text = (msg.text || '').trim();
-    // Exclude empty messages and error messages
-    if (!text || text.startsWith('Помилка:') || text.startsWith('Error:') || text.includes('Provider returned error')) {
+  const imageUrls: string[] = [];
+  if (Array.isArray(attachments)) {
+    for (const att of attachments) {
+      if (!att) continue;
+      if (att.kind === 'image') {
+        if (includeImageDataUrls && att.dataUrl && att.dataUrl.startsWith('data:image/')) {
+          imageUrls.push(att.dataUrl);
+        } else {
+          textParts.push(`[Прикріплене зображення: ${att.name}]`);
+        }
+      } else if (att.extractedText) {
+        textParts.push(`[Прикріплений файл: ${att.name}]\n\`\`\`\n${att.extractedText}\n\`\`\``);
+      } else {
+        textParts.push(
+          `[Прикріплений файл: ${att.name}${att.note ? ` — ${att.note}` : ''}]`
+        );
+      }
+    }
+  }
+
+  return {
+    text: textParts.join('\n\n').trim(),
+    imageUrls,
+  };
+}
+
+function mergeSanitizedEntry(
+  sanitized: { role: 'user' | 'assistant'; content: string | any[] }[],
+  role: 'user' | 'assistant',
+  text: string,
+  imageUrls: string[]
+) {
+  if (!text && imageUrls.length === 0) return;
+
+  const last = sanitized.length > 0 ? sanitized[sanitized.length - 1] : null;
+  if (last && last.role === role) {
+    if (typeof last.content === 'string') {
+      if (imageUrls.length === 0) {
+        last.content = text ? `${last.content}\n\n${text}` : last.content;
+      } else {
+        const mergedText = [last.content, text].filter(Boolean).join('\n\n');
+        last.content = [
+          { type: 'text', text: mergedText || 'Проаналізуй зображення.' },
+          ...imageUrls.map((url) => ({ type: 'image_url', image_url: { url } })),
+        ];
+      }
+    } else if (Array.isArray(last.content)) {
+      if (text) {
+        const firstTextPart = last.content.find((p: any) => p?.type === 'text');
+        if (firstTextPart) {
+          firstTextPart.text = `${firstTextPart.text}\n\n${text}`;
+        } else {
+          last.content.unshift({ type: 'text', text });
+        }
+      }
+      for (const url of imageUrls) {
+        last.content.push({ type: 'image_url', image_url: { url } });
+      }
+    }
+    return;
+  }
+
+  if (imageUrls.length === 0) {
+    sanitized.push({ role, content: text });
+  } else {
+    sanitized.push({
+      role,
+      content: [
+        { type: 'text', text: text || 'Проаналізуй це зображення.' },
+        ...imageUrls.map((url) => ({ type: 'image_url', image_url: { url } })),
+      ],
+    });
+  }
+}
+
+export function sanitizeConversationHistory(
+  history: Message[],
+  currentPrompt: string,
+  currentAttachments?: ChatAttachment[]
+) {
+  const sanitized: { role: 'user' | 'assistant'; content: string | any[] }[] = [];
+  const recentThreshold = Math.max(0, history.length - 4);
+
+  for (let i = 0; i < history.length; i++) {
+    const msg = history[i];
+    const rawText = (msg.text || '').trim();
+    if (
+      rawText.startsWith('Помилка:') ||
+      rawText.startsWith('Error:') ||
+      rawText.includes('Provider returned error')
+    ) {
+      continue;
+    }
+
+    const { text, imageUrls } = buildAttachmentBlocks(
+      rawText,
+      msg.attachments,
+      i >= recentThreshold
+    );
+    if (!text && imageUrls.length === 0) {
       continue;
     }
 
     const role = msg.role === 'model' ? 'assistant' : 'user';
-
-    // Merge consecutive messages of the same role
-    if (sanitized.length > 0 && sanitized[sanitized.length - 1].role === role) {
-      sanitized[sanitized.length - 1].content += '\n\n' + text;
-    } else {
-      sanitized.push({ role, content: text });
-    }
+    mergeSanitizedEntry(sanitized, role, text, imageUrls);
   }
 
-  const cleanPrompt = currentPrompt.trim();
-  if (cleanPrompt) {
-    if (sanitized.length > 0 && sanitized[sanitized.length - 1].role === 'user') {
-      sanitized[sanitized.length - 1].content += '\n\n' + cleanPrompt;
-    } else {
-      sanitized.push({ role: 'user', content: cleanPrompt });
-    }
+  const currentBlock = buildAttachmentBlocks(currentPrompt, currentAttachments, true);
+  if (currentBlock.text || currentBlock.imageUrls.length > 0) {
+    mergeSanitizedEntry(sanitized, 'user', currentBlock.text, currentBlock.imageUrls);
   }
 
   // Ensure history starts with user message
@@ -1996,7 +2092,7 @@ function buildInitialApiMessages(
   prompt: string,
   options?: ChatRequestOptions
 ): any[] {
-  const conversation = sanitizeConversationHistory(history, prompt);
+  const conversation = sanitizeConversationHistory(history, prompt, options?.attachments);
   const messages: any[] = [];
   const systemParts: string[] = [];
 

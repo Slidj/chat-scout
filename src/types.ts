@@ -13,6 +13,18 @@ export interface MediaAttachment {
   prompt?: string;
 }
 
+export interface ChatAttachment {
+  id: string;
+  kind: 'image' | 'text' | 'file';
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl?: string;
+  localRef?: string;
+  extractedText?: string;
+  note?: string;
+}
+
 export interface Provider {
   id: string;
   name: string;
