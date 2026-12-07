@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   Menu, Settings, MessageSquare, ChevronLeft, Shield, Key, Search,
-  Plus, Layers, Cpu, Sparkles, X, Filter, SlidersHorizontal, ArrowRight,
-  Wallet, Mail, Gift, CreditCard, Trash2, Bot, Globe, FileText, RefreshCw,
-  Home, ChevronRight, Image as ImageIcon, Film, BookOpen, Calculator, Youtube
+  Plus, Layers, Cpu, Sparkles, X, Filter, SlidersHorizontal,
+  Wallet, Mail, Gift, CreditCard, Trash2, Bot, RefreshCw,
+  Home, ChevronRight, Image as ImageIcon, Film
 } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -12,6 +12,7 @@ import { TopupModal } from './components/TopupModal';
 import { CouponCardModal } from './components/CouponCardModal';
 import { AppPreloader } from './components/AppPreloader';
 import { ModelDetailsSheet } from './components/ModelDetailsSheet';
+import { AgentCard } from './components/AgentCard';
 import { Provider, AiModel, Agent } from './types';
 import {
   fetchModels,
@@ -930,7 +931,6 @@ export default function App() {
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     {filteredAgents.map(agent => {
-                      const hexColor = resolveColorToHex(agent.color || '#CC785C');
                       const catalogMatch = models.find(cm => cm.apiModelId === agent.modelId);
                       const apiMatch = apiModels.find(am => am.id === agent.modelId);
                       const agentMediaType = inferModelMediaType(
@@ -939,105 +939,12 @@ export default function App() {
                         apiMatch?.supportedEndpoints
                       );
                       return (
-                        <div
+                        <AgentCard
                           key={agent.id}
-                          onClick={() => activateAgentForChat(agent)}
-                          className="group cursor-pointer bg-[#242320] hover:bg-[#2A2926] rounded-3xl p-4 sm:p-5 border border-[#363430] hover:border-[#CC785C]/50 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3.5"
-                        >
-                          <div className="space-y-3">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div
-                                  style={{ backgroundColor: hexColor }}
-                                  className="w-12 h-12 rounded-2xl text-white flex items-center justify-center shadow-md shrink-0 group-hover:scale-105 transition-transform"
-                                >
-                                  <Bot size={24} />
-                                </div>
-                                <div className="min-w-0">
-                                  <h3 className="font-semibold text-[#ECE8E1] text-base truncate group-hover:text-white transition-colors">
-                                    {agent.name}
-                                  </h3>
-                                  <span className="inline-block text-[11px] font-mono text-[#CC785C] bg-[#2D221D] px-2 py-0.5 rounded-md border border-[#463128] mt-1 truncate max-w-[190px]">
-                                    {agent.modelId}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="flex flex-col items-end gap-1 shrink-0">
-                                {agentMediaType === 'image' && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-950/60 border border-violet-800/40 text-[10px] font-semibold text-violet-300">
-                                    <ImageIcon size={10} />
-                                    <span>Фото</span>
-                                  </span>
-                                )}
-                                {agentMediaType === 'video' && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-800/40 text-[10px] font-semibold text-amber-300">
-                                    <Film size={10} />
-                                    <span>Відео</span>
-                                  </span>
-                                )}
-                                {agent.webSearchEnabled && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-800/40 text-[10px] font-semibold text-emerald-300">
-                                    <Globe size={10} />
-                                    <span>Web</span>
-                                  </span>
-                                )}
-                                {agent.webReaderEnabled && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-950/60 border border-sky-800/40 text-[10px] font-semibold text-sky-300">
-                                    <FileText size={10} />
-                                    <span>Reader</span>
-                                  </span>
-                                )}
-                                {agent.wikipediaEnabled && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-950/60 border border-indigo-800/40 text-[10px] font-semibold text-indigo-300">
-                                    <BookOpen size={10} />
-                                    <span>Wiki</span>
-                                  </span>
-                                )}
-                                {agent.calculatorEnabled && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-800/40 text-[10px] font-semibold text-amber-300">
-                                    <Calculator size={10} />
-                                    <span>JS</span>
-                                  </span>
-                                )}
-                                {agent.youtubeReaderEnabled && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/60 border border-rose-800/40 text-[10px] font-semibold text-rose-300">
-                                    <Youtube size={10} />
-                                    <span>YT</span>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            <p className="text-xs text-[#9E9A92] line-clamp-2 leading-relaxed">
-                              {agent.description || agent.systemPrompt}
-                            </p>
-                          </div>
-
-                          <div className="pt-2.5 border-t border-[#312F2B] flex items-center justify-between text-xs">
-                            <span className="text-[#7E7B74]">
-                              {agentMediaType === 'video'
-                                ? 'Генерація відео'
-                                : agentMediaType === 'image'
-                                ? 'Генерація зображень'
-                                : (() => {
-                                    const activeToolsLabels: string[] = [];
-                                    if (agent.webSearchEnabled) activeToolsLabels.push('Веб-пошук');
-                                    if (agent.webReaderEnabled) activeToolsLabels.push('Читання сторінок');
-                                    if (agent.wikipediaEnabled) activeToolsLabels.push('Вікіпедія');
-                                    if (agent.calculatorEnabled) activeToolsLabels.push('Калькулятор');
-                                    if (agent.youtubeReaderEnabled) activeToolsLabels.push('YouTube');
-                                    return activeToolsLabels.length > 0
-                                      ? activeToolsLabels.join(' · ')
-                                      : 'Системні інструкції';
-                                  })()}
-                            </span>
-                            <span className="text-[#CC785C] font-semibold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
-                              <span>Відкрити чат</span>
-                              <ArrowRight size={13} />
-                            </span>
-                          </div>
-                        </div>
+                          agent={agent}
+                          mediaType={agentMediaType}
+                          onOpenChat={activateAgentForChat}
+                        />
                       );
                     })}
                   </div>
