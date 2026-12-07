@@ -218,7 +218,7 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
 
   if (isError) {
     const errorText = message.text.replace(/^(Помилка:|Error:)\s*/, '');
-    const isAuthOrGroupErr = /(не входить до групи|not configured for any group|ключ|токен|баланс|коштів|401|402|доступ)/i.test(errorText);
+    const isAuthOrGroupErr = /(не входить до групи|не налаштована для групи|недоступна для групи|відхилив запит до моделі.*груп|not configured for any group|ключ|токен|баланс|коштів|401|402)/i.test(errorText);
     return (
       <div className="flex flex-col w-full mb-6 animate-in fade-in duration-200">
         <div className="p-4 rounded-2xl bg-[#26211C] border border-[#523326] text-[#EDE9DF] shadow-md max-w-2xl">

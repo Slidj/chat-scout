@@ -2165,10 +2165,27 @@ function isRateLimitError(rawError: any, statusCode?: number): boolean {
 
 export function isGroupAccessError(rawError: any, statusCode?: number): boolean {
   const str = typeof rawError === 'string' ? rawError : JSON.stringify(rawError || '');
+  return /(not configured for any group|group available to this request|group_not_allowed)/i.test(str);
+}
+
+function isNoChannelError(rawError: any, statusCode?: number): boolean {
+  const str = typeof rawError === 'string' ? rawError : JSON.stringify(rawError || '');
   return (
-    /(not configured for any group|group available to this request|no available channel|无可用渠道)/i.test(str) ||
+    /(no available channel|无可用渠道)/i.test(str) ||
     (statusCode === 503 && /group/i.test(str))
   );
+}
+
+function extractRawErrorDetail(rawError: any): string {
+  if (!rawError) return '';
+  if (typeof rawError === 'string') return rawError.trim();
+  const msg = rawError?.error?.message || rawError?.message;
+  if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  try {
+    return JSON.stringify(rawError);
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -2178,11 +2195,16 @@ export function formatApiError(rawError: any, statusCode?: number): string {
   if (!rawError && !statusCode) return 'Невідома помилка підключення до моделі';
   
   const str = typeof rawError === 'string' ? rawError : JSON.stringify(rawError || '');
+  const rawDetail = extractRawErrorDetail(rawError);
+  const shortDetail = rawDetail ? rawDetail.slice(0, 160) : '';
 
   if (isGroupAccessError(str, statusCode)) {
     const modelMatch = str.match(/Model\s+([^\s"'`]+)\s+is not configured/i);
     const modelLabel = modelMatch?.[1] ? ` «${modelMatch[1]}»` : '';
-    return `Модель${modelLabel} недоступна для групи вашого API ключа на scout-ai.pp.ua. Старі ключі групи default не переходять у auto автоматично — перевипустіть новий ключ з групою auto (або lower / medium / high) та переконайтесь, що ці групи дозволені користувачам на сайті.`;
+    return `Сервер scout-ai.pp.ua відхилив запит до моделі${modelLabel} через налаштування груп${shortDetail ? ` (${shortDetail})` : ''}. Перевірте групу API ключа на сайті або додайте ключі каналів (lower / medium / high) у Налаштуваннях.`;
+  }
+  if (isNoChannelError(str, statusCode)) {
+    return `На сервері тимчасово немає вільного активного каналу для цієї моделі${shortDetail ? ` (${shortDetail})` : ''}. Спробуйте повторити запит через кілька секунд.`;
   }
   if (isRateLimitError(str, statusCode)) {
     return 'Модель тимчасово перевантажена запитами (ліміт запитів). Зачекайте 10–20 секунд і спробуйте знову, або перемкніться на іншу доступну модель.';
@@ -2232,7 +2254,11 @@ export async function streamChatResponse(
       if (err?.name === 'AbortError' || signal?.aborted) {
         throw err;
       }
-      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      const isGroupErr = Boolean(
+        err?.isGroupAccess ||
+        isGroupAccessError(err?.message, err?.statusCode) ||
+        isNoChannelError(err?.message, err?.statusCode)
+      );
       if (isGroupErr && keyIdx < candidateKeys.length - 1) {
         lastGroupErr = err;
         continue;
@@ -2654,7 +2680,11 @@ export async function generateChatResponse(
     try {
       return await generateChatResponseWithKey(candidateKeys[keyIdx], modelId, prompt, history, options);
     } catch (err: any) {
-      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      const isGroupErr = Boolean(
+        err?.isGroupAccess ||
+        isGroupAccessError(err?.message, err?.statusCode) ||
+        isNoChannelError(err?.message, err?.statusCode)
+      );
       if (isGroupErr && keyIdx < candidateKeys.length - 1) {
         lastGroupErr = err;
         continue;
@@ -2980,7 +3010,11 @@ export async function generateMediaImage(
       return await generateMediaImageWithKey(candidateKeys[keyIdx], modelId, prompt, signal, options);
     } catch (err: any) {
       if (err?.name === 'AbortError' || signal?.aborted) throw err;
-      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      const isGroupErr = Boolean(
+        err?.isGroupAccess ||
+        isGroupAccessError(err?.message, err?.statusCode) ||
+        isNoChannelError(err?.message, err?.statusCode)
+      );
       if (isGroupErr && keyIdx < candidateKeys.length - 1) {
         lastGroupErr = err;
         continue;
@@ -3138,7 +3172,11 @@ export async function generateMediaVideo(
       return await generateMediaVideoWithKey(candidateKeys[keyIdx], modelId, prompt, signal, options);
     } catch (err: any) {
       if (err?.name === 'AbortError' || signal?.aborted) throw err;
-      const isGroupErr = Boolean(err?.isGroupAccess || isGroupAccessError(err?.message, err?.statusCode));
+      const isGroupErr = Boolean(
+        err?.isGroupAccess ||
+        isGroupAccessError(err?.message, err?.statusCode) ||
+        isNoChannelError(err?.message, err?.statusCode)
+      );
       if (isGroupErr && keyIdx < candidateKeys.length - 1) {
         lastGroupErr = err;
         continue;

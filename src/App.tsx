@@ -231,8 +231,10 @@ export default function App() {
 
   const unreadCouponsCount = userCoupons.filter(c => !c.isRead).length;
 
+  const effectiveUserApiKey = getEffectivePrimaryApiKey(apiKey);
+
   const refreshApiBalance = useCallback(async (force = false, keyOverride?: string) => {
-    const keyToUse = (keyOverride ?? apiKey).trim();
+    const keyToUse = (keyOverride ?? getEffectivePrimaryApiKey(apiKey)).trim();
     if (!keyToUse) {
       setApiBalance(null);
       setBalanceError(null);
@@ -376,7 +378,7 @@ export default function App() {
 
   const activateModelForChat = (apiModelId: string) => {
     if (isUserBlocked) return;
-    if (!apiKey) {
+    if (!getEffectivePrimaryApiKey(apiKey)) {
       alert("Будь ласка, введіть ваш персональний API ключ у налаштуваннях для використання чату.");
       setIsSettingsOpen(true);
       return;
@@ -390,7 +392,7 @@ export default function App() {
 
   const activateAgentForChat = (agent: Agent) => {
     if (isUserBlocked) return;
-    if (!apiKey) {
+    if (!getEffectivePrimaryApiKey(apiKey)) {
       alert("Будь ласка, введіть ваш персональний API ключ у налаштуваннях для початку чату з агентом.");
       setIsSettingsOpen(true);
       return;
@@ -403,7 +405,7 @@ export default function App() {
 
   const handleStartNewChat = () => {
     if (isUserBlocked) return;
-    if (!apiKey) {
+    if (!getEffectivePrimaryApiKey(apiKey)) {
       setIsSettingsOpen(true);
       return;
     }
@@ -417,7 +419,7 @@ export default function App() {
 
   const handleSelectChatFromDrawer = (chat: ChatSession) => {
     if (isUserBlocked) return;
-    if (!apiKey) {
+    if (!getEffectivePrimaryApiKey(apiKey)) {
       setIsSettingsOpen(true);
       return;
     }
@@ -694,7 +696,7 @@ export default function App() {
           )}
           <button
             onClick={() => setIsSettingsOpen(true)}
-            className={`p-2 rounded-full transition-colors ${!apiKey ? 'text-[#CC785C] animate-pulse' : 'text-[#9E9A92] hover:text-[#ECE8E1] hover:bg-[#252421]'}`}
+            className={`p-2 rounded-full transition-colors ${!effectiveUserApiKey ? 'text-[#CC785C] animate-pulse' : 'text-[#9E9A92] hover:text-[#ECE8E1] hover:bg-[#252421]'}`}
             title="Налаштування"
           >
             <Settings size={20} />
@@ -728,7 +730,7 @@ export default function App() {
         )}
 
         {/* API Key Banner if missing */}
-        {!apiKey && (
+        {!effectiveUserApiKey && (
           <div className="bg-[#242320] border border-[#3E3C37] rounded-2xl p-4 flex gap-3.5 items-start">
             <div className="p-2 bg-[#2E2C29] text-[#CC785C] rounded-xl shrink-0">
               <Key size={18} />
@@ -1382,7 +1384,7 @@ export default function App() {
                 return `$${val.toFixed(3)}`;
               };
 
-              const balanceTooltip = !apiKey
+              const balanceTooltip = !effectiveUserApiKey
                 ? 'Вкажіть API ключ'
                 : apiBalance && apiBalance.remainingUah !== null && apiBalance.remainingUsd !== null
                   ? `Баланс: ${formatUah(apiBalance.remainingUah)} (${formatUsd(apiBalance.remainingUsd)}) • Натисніть, щоб оновити`
@@ -1395,7 +1397,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!apiKey) {
+                      if (!effectiveUserApiKey) {
                         setIsSettingsOpen(true);
                         setIsDrawerOpen(false);
                       } else {
@@ -1422,7 +1424,7 @@ export default function App() {
                         {displayName}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5 text-[11.5px] font-medium tabular-nums">
-                        {!apiKey ? (
+                        {!effectiveUserApiKey ? (
                           <span className="text-[#8A8780] truncate">Вкажіть API ключ</span>
                         ) : balanceError ? (
                           <span className="text-rose-400 truncate">{balanceError}</span>
