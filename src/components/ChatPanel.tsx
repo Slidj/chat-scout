@@ -19,6 +19,7 @@ import { CameraCaptureModal } from './CameraCaptureModal';
 import { processUploadedFile, formatFileSize } from '../lib/attachments';
 import { resolveColorToHex } from '../lib/utils';
 import { cleanupExpiredMediaCache } from '../lib/mediaCache';
+import { hydrateMessagesAttachments } from '../lib/localChatStore';
 import { 
   logQueryEvent, getOrInitClientId, 
   saveChatSession, subscribeUserChats, deleteChatSession, clearUserChats, 
@@ -869,8 +870,9 @@ export function ChatPanel({
 
   const handleSelectChat = (chat: ChatSession) => {
     handleStopGenerating();
+    const initialMsgs = chat.messages || [];
     setCurrentChatId(chat.id);
-    setMessages(chat.messages || []);
+    setMessages(initialMsgs);
     setPendingAttachments([]);
     setCurrentTitle(chat.title || 'Чат');
     setToolStatus(null);
@@ -889,6 +891,13 @@ export function ChatPanel({
       onChangeModel(chat.modelId);
     }
     setIsHistoryOpen(false);
+
+    // Restore full image dataUrls from local IndexedDB cache for follow-up AI context
+    if (initialMsgs.some((m: any) => Array.isArray(m?.attachments) && m.attachments.some((a: any) => a?.kind === 'image' && !a?.dataUrl && a?.localRef))) {
+      void hydrateMessagesAttachments(initialMsgs).then((hydrated) => {
+        setMessages((prev) => (prev === initialMsgs ? hydrated : prev));
+      });
+    }
   };
 
   const handleDeleteChat = async (chatId: string, e: React.MouseEvent) => {

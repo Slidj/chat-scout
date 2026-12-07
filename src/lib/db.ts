@@ -5,6 +5,26 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
 import { Provider, AiModel, Agent } from '../types';
+import {
+  addDeletedChatTombstones,
+  cleanupExpiredLocalChats,
+  clearLocalUserChats,
+  deleteLocalChat,
+  getCachedCatalog,
+  getCloudFailoverRetryDelayMs,
+  getDeletedChatTombstones,
+  getLocalChatsByUser,
+  getUnsyncedLocalChats,
+  isCloudFailoverActive,
+  LocalChatRecord,
+  markLocalChatSynced,
+  removeDeletedChatTombstone,
+  resetCloudFailover,
+  saveCachedCatalog,
+  saveLocalChat,
+  subscribeLocalChats,
+  tripCloudFailover,
+} from './localChatStore';
 
 export enum OperationType {
   CREATE = 'create',
@@ -80,13 +100,39 @@ export function sanitizeForFirestore<T extends Record<string, any>>(data: T): Re
 }
 
 export const getProviders = async (): Promise<Provider[]> => {
-  const snapshot = await getDocs(collection(db, 'providers'));
-  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Provider));
+  const cached = getCachedCatalog<Provider>('providers');
+  if (isCloudFailoverActive() && cached.length > 0) {
+    return cached;
+  }
+  try {
+    const snapshot = await getDocs(collection(db, 'providers'));
+    const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Provider));
+    resetCloudFailover();
+    saveCachedCatalog('providers', list);
+    return list;
+  } catch (err) {
+    tripCloudFailover(err);
+    if (cached.length > 0) return cached;
+    throw err;
+  }
 };
 
 export const getModels = async (): Promise<AiModel[]> => {
-  const snapshot = await getDocs(collection(db, 'models'));
-  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AiModel));
+  const cached = getCachedCatalog<AiModel>('models');
+  if (isCloudFailoverActive() && cached.length > 0) {
+    return cached;
+  }
+  try {
+    const snapshot = await getDocs(collection(db, 'models'));
+    const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AiModel));
+    resetCloudFailover();
+    saveCachedCatalog('models', list);
+    return list;
+  } catch (err) {
+    tripCloudFailover(err);
+    if (cached.length > 0) return cached;
+    throw err;
+  }
 };
 
 export const saveProvider = async (provider: Omit<Provider, 'id'>) => {
@@ -588,11 +634,112 @@ function sanitizeMessagesForFirestore(messages: any[]): any[] {
   });
 }
 
+function toTimeMs(val: string | number | undefined): number {
+  if (typeof val === 'number') return val;
+  if (!val) return 0;
+  const ms = new Date(val).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function mergeCloudAndLocalChats(
+  cloudChats: ChatSession[],
+  localChats: LocalChatRecord[],
+  tombstones: Set<string>
+): ChatSession[] {
+  const merged = new Map<string, ChatSession>();
+
+  for (const chat of cloudChats) {
+    if (!chat?.id || tombstones.has(chat.id)) continue;
+    merged.set(chat.id, chat);
+  }
+
+  for (const local of localChats) {
+    if (!local?.id || tombstones.has(local.id)) continue;
+    const cloud = merged.get(local.id);
+    if (!cloud) {
+      merged.set(local.id, local);
+      continue;
+    }
+    const localMs = toTimeMs(local.updatedAt);
+    const cloudMs = toTimeMs(cloud.updatedAt);
+    // Keep richer local copy (full attachments/context) when local is unsynced, newer, or same timestamp
+    if (!local.syncedToCloud || localMs >= cloudMs) {
+      merged.set(local.id, local);
+    }
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) => toTimeMs(b.updatedAt) - toTimeMs(a.updatedAt)
+  );
+}
+
+let activeCloudSyncPromise: Promise<void> | null = null;
+
+async function syncPendingCloudChats(userId: string): Promise<void> {
+  if (activeCloudSyncPromise || isCloudFailoverActive()) return;
+
+  activeCloudSyncPromise = (async () => {
+    try {
+      // 1. Flush pending deletions first
+      const tombstones = getDeletedChatTombstones();
+      for (const chatId of tombstones) {
+        if (isCloudFailoverActive()) return;
+        try {
+          await deleteDoc(doc(db, 'chats', chatId));
+          removeDeletedChatTombstone(chatId);
+        } catch (err) {
+          tripCloudFailover(err);
+          return;
+        }
+      }
+
+      // 2. Push unsynced local sessions back to Firestore
+      const unsynced = await getUnsyncedLocalChats(userId);
+      for (const localChat of unsynced) {
+        if (isCloudFailoverActive()) return;
+        try {
+          const payload = sanitizeForFirestore({
+            id: localChat.id,
+            userId: localChat.userId,
+            title: localChat.title,
+            modelId: localChat.modelId,
+            agentId: localChat.agentId,
+            agentName: localChat.agentName,
+            messages: sanitizeMessagesForFirestore(localChat.messages),
+            createdAt: localChat.createdAt,
+            updatedAt: localChat.updatedAt,
+            expiresAt: localChat.expiresAt,
+          });
+          await setDoc(doc(db, 'chats', localChat.id), payload, { merge: true });
+          await markLocalChatSynced(localChat.id);
+        } catch (err) {
+          tripCloudFailover(err);
+          return;
+        }
+      }
+    } finally {
+      activeCloudSyncPromise = null;
+    }
+  })();
+
+  return activeCloudSyncPromise;
+}
+
 /**
- * Saves or updates a chat session in Firestore.
- * Automatically sets expiresAt to 3 days from the latest activity.
+ * Saves or updates a chat session locally first (fail-safe IndexedDB backup)
+ * and syncs to Firestore when available. Automatically switches to local-only
+ * when Firestore is offline or quota-exhausted, and syncs back on recovery.
  */
 export const saveChatSession = async (session: Omit<ChatSession, 'expiresAt'>): Promise<void> => {
+  // Always persist locally immediately so context, files & photos are never lost
+  await saveLocalChat(session, false).catch((err) => {
+    console.warn('Local chat backup save failed:', err);
+  });
+
+  if (isCloudFailoverActive()) {
+    return;
+  }
+
   try {
     const expiresAt = new Date(Date.now() + CHAT_RETENTION_MS).toISOString();
     const chatRef = doc(db, 'chats', session.id);
@@ -602,67 +749,229 @@ export const saveChatSession = async (session: Omit<ChatSession, 'expiresAt'>): 
       expiresAt
     });
     await setDoc(chatRef, payload, { merge: true });
+    resetCloudFailover();
+    await markLocalChatSynced(session.id).catch(() => {});
   } catch (e) {
-    console.error('Error saving chat session:', e);
+    tripCloudFailover(e);
+    console.warn('Firestore unavailable, chat saved locally for auto-sync:', e);
   }
 };
 
 /**
- * Subscribes to all chat sessions belonging to a specific user.
+ * Subscribes to all chat sessions for a user with automatic Cloud <-> Local failover.
+ * Emits local IndexedDB chats immediately and stays functional even if Firestore fails.
  */
 export const subscribeUserChats = (userId: string, callback: (chats: ChatSession[]) => void): Unsubscribe => {
-  const q = query(collection(db, 'chats'), where('userId', '==', userId));
-  return onSnapshot(q, (snapshot) => {
-    const chats = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ChatSession));
-    chats.sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
-    callback(chats);
-  }, (err) => {
-    console.warn('Chats subscription error:', err);
+  let isDisposed = false;
+  let cloudUnsub: Unsubscribe | null = null;
+  let reconnectTimer: number | null = null;
+  let latestCloudChats: ChatSession[] = [];
+  let latestLocalChats: LocalChatRecord[] = [];
+  let hasCloudData = false;
+
+  const emitMerged = () => {
+    if (isDisposed) return;
+    const tombstones = new Set(getDeletedChatTombstones());
+    const merged = hasCloudData
+      ? mergeCloudAndLocalChats(latestCloudChats, latestLocalChats, tombstones)
+      : latestLocalChats.filter((c) => !tombstones.has(c.id));
+    callback(merged);
+  };
+
+  // 1. Load local chats immediately + subscribe to local edits/deletes
+  void getLocalChatsByUser(userId).then((local) => {
+    if (isDisposed) return;
+    latestLocalChats = local;
+    emitMerged();
   });
+
+  const localUnsub = subscribeLocalChats(userId, (local) => {
+    latestLocalChats = local;
+    emitMerged();
+  });
+
+  const scheduleReconnect = () => {
+    if (isDisposed || reconnectTimer !== null) return;
+    const delay = getCloudFailoverRetryDelayMs();
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      if (!isDisposed) {
+        attachCloudListener();
+      }
+    }, delay);
+  };
+
+  const attachCloudListener = () => {
+    if (isDisposed) return;
+    if (cloudUnsub) {
+      cloudUnsub();
+      cloudUnsub = null;
+    }
+
+    if (isCloudFailoverActive()) {
+      scheduleReconnect();
+      return;
+    }
+
+    const q = query(
+      collection(db, 'chats'),
+      where('userId', '==', userId),
+      limit(50)
+    );
+
+    cloudUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (isDisposed) return;
+        resetCloudFailover();
+        hasCloudData = true;
+        latestCloudChats = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as ChatSession));
+
+        void (async () => {
+          const currentLocal = await getLocalChatsByUser(userId);
+          const localMap = new Map(currentLocal.map((c) => [c.id, c]));
+          const tombstones = new Set(getDeletedChatTombstones());
+
+          // Cache cloud-only or newer cloud chats locally without triggering loops
+          for (const cloudChat of latestCloudChats) {
+            if (!cloudChat?.id || tombstones.has(cloudChat.id)) continue;
+            const localMatch = localMap.get(cloudChat.id);
+            const cloudMs = toTimeMs(cloudChat.updatedAt);
+            const localMs = localMatch ? toTimeMs(localMatch.updatedAt) : -1;
+            if (!localMatch || (localMatch.syncedToCloud && cloudMs > localMs)) {
+              await saveLocalChat(cloudChat, true, { silent: true }).catch(() => {});
+            }
+          }
+
+          latestLocalChats = await getLocalChatsByUser(userId);
+          emitMerged();
+
+          // Schedule guarded background sync outside onSnapshot if anything is pending
+          const hasPending =
+            tombstones.size > 0 ||
+            latestLocalChats.some((c) => !c.syncedToCloud);
+          if (hasPending) {
+            window.setTimeout(() => {
+              if (!isDisposed) {
+                void syncPendingCloudChats(userId);
+              }
+            }, 250);
+          }
+        })();
+      },
+      (err) => {
+        if (isDisposed) return;
+        tripCloudFailover(err);
+        hasCloudData = false;
+        if (cloudUnsub) {
+          cloudUnsub();
+          cloudUnsub = null;
+        }
+        console.warn('Firestore chats listener switched to local mode:', err);
+        emitMerged();
+        scheduleReconnect();
+      }
+    );
+  };
+
+  const handleOnline = () => {
+    if (isDisposed) return;
+    resetCloudFailover();
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    attachCloudListener();
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline);
+  }
+
+  attachCloudListener();
+
+  return () => {
+    isDisposed = true;
+    localUnsub();
+    if (cloudUnsub) cloudUnsub();
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleOnline);
+    }
+  };
 };
 
 /**
- * Deletes a single chat session.
+ * Deletes a single chat session locally and in Firestore (records tombstone on cloud failure).
  */
 export const deleteChatSession = async (chatId: string): Promise<void> => {
+  await deleteLocalChat(chatId).catch(() => {});
+
+  if (isCloudFailoverActive()) {
+    addDeletedChatTombstones([chatId]);
+    return;
+  }
+
   try {
     await deleteDoc(doc(db, 'chats', chatId));
+    removeDeletedChatTombstone(chatId);
+    resetCloudFailover();
   } catch (e) {
-    console.error('Error deleting chat session:', e);
+    tripCloudFailover(e);
+    addDeletedChatTombstones([chatId]);
+    console.warn('Cloud chat delete queued via tombstone:', e);
   }
 };
 
 /**
- * Clears all chat sessions for a specific user.
+ * Clears all chat sessions for a specific user locally and in Firestore.
  */
 export const clearUserChats = async (userId: string): Promise<void> => {
+  const removedLocalIds = await clearLocalUserChats(userId).catch(() => [] as string[]);
+
+  if (isCloudFailoverActive()) {
+    addDeletedChatTombstones(removedLocalIds);
+    return;
+  }
+
   try {
-    const q = query(collection(db, 'chats'), where('userId', '==', userId));
+    const q = query(collection(db, 'chats'), where('userId', '==', userId), limit(100));
     const snapshot = await getDocs(q);
     const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref));
     await Promise.all(deletePromises);
+    resetCloudFailover();
   } catch (e) {
-    console.error('Error clearing user chats:', e);
+    tripCloudFailover(e);
+    addDeletedChatTombstones(removedLocalIds);
+    console.warn('Cloud clearUserChats queued locally:', e);
   }
 };
 
 /**
- * Background auto-cleanup: deletes chats older than the retention threshold (>3 days).
- * Keeps the free Firestore database permanently lean and minimal.
+ * Background auto-cleanup: deletes chats older than the retention threshold (>3 days)
+ * from both local IndexedDB and Firestore.
  */
 export const cleanupExpiredChats = async (): Promise<number> => {
+  const localRemoved = await cleanupExpiredLocalChats().catch(() => 0);
+
+  if (isCloudFailoverActive()) {
+    return localRemoved;
+  }
+
   try {
     const nowIso = new Date().toISOString();
     const q = query(collection(db, 'chats'), where('expiresAt', '<', nowIso), limit(50));
     const snapshot = await getDocs(q);
-    if (snapshot.empty) return 0;
+    if (snapshot.empty) return localRemoved;
     const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref));
     await Promise.all(deletePromises);
-    console.log(`Auto-cleaned ${snapshot.size} expired chat(s) from database`);
-    return snapshot.size;
+    resetCloudFailover();
+    console.log(`Auto-cleaned ${snapshot.size} expired cloud chat(s) and ${localRemoved} local chat(s)`);
+    return snapshot.size + localRemoved;
   } catch (e) {
-    console.warn('Cleanup expired chats skipped:', e);
-    return 0;
+    tripCloudFailover(e);
+    console.warn('Cleanup expired cloud chats skipped:', e);
+    return localRemoved;
   }
 };
 
@@ -1060,29 +1369,42 @@ export const subscribePreloaderSettings = (
 export const DEFAULT_AGENT_SEARCH_URL = 'https://search-engine-el09.onrender.com/search';
 
 export const getAgents = async (): Promise<Agent[]> => {
+  const cached = getCachedCatalog<Agent>('agents');
+  if (isCloudFailoverActive() && cached.length > 0) {
+    return cached;
+  }
   try {
     const snapshot = await getDocs(collection(db, 'agents'));
     const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Agent));
     list.sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+    resetCloudFailover();
+    saveCachedCatalog('agents', list);
     return list;
   } catch (error) {
+    tripCloudFailover(error);
+    if (cached.length > 0) return cached;
     handleFirestoreError(error, OperationType.GET, 'agents');
   }
 };
 
 export const subscribeToAgents = (callback: (agents: Agent[]) => void): Unsubscribe => {
+  const cached = getCachedCatalog<Agent>('agents');
+  if (cached.length > 0) {
+    callback(cached);
+  }
+
   const agentsRef = collection(db, 'agents');
   return onSnapshot(agentsRef, (snapshot) => {
     const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Agent));
     list.sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+    resetCloudFailover();
+    saveCachedCatalog('agents', list);
     callback(list);
   }, (error) => {
-    console.warn('Agents subscription error:', error);
-    try {
-      handleFirestoreError(error, OperationType.LIST, 'agents');
-    } catch {
-      callback([]);
-    }
+    tripCloudFailover(error);
+    console.warn('Agents subscription switched to local cache:', error);
+    const fallback = getCachedCatalog<Agent>('agents');
+    callback(fallback);
   });
 };
 

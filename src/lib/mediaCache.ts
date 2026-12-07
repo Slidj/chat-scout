@@ -137,6 +137,36 @@ export async function getTempMediaObjectUrl(localRef?: string): Promise<string |
   }
 }
 
+export async function getTempMediaDataUrl(localRef?: string): Promise<string | null> {
+  if (!localRef || !localRef.startsWith('local://')) return null;
+
+  const id = localRef.slice('local://'.length);
+  try {
+    const db = await openMediaDb();
+    const entry = await new Promise<CachedMediaEntry | undefined>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(id);
+      req.onsuccess = () => resolve(req.result as CachedMediaEntry | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+
+    if (!entry) return null;
+    if (entry.expiresAt && entry.expiresAt < Date.now()) {
+      return null;
+    }
+
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(entry.blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function cleanupExpiredMediaCache(): Promise<void> {
   try {
     const db = await openMediaDb();
