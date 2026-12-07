@@ -1895,6 +1895,12 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
                                 Відео
                               </span>
                             )}
+                            {m.isHidden && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-700/45 text-amber-300">
+                                <EyeOff size={11} />
+                                Прихована від користувачів
+                              </span>
+                            )}
                           </div>
 
                           <div className="text-xs text-[#8E8B83] flex flex-wrap items-center gap-2 font-mono mt-1">
@@ -1922,6 +1928,24 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
                         </div>
 
                         <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                          <button
+                            onClick={async () => {
+                              try {
+                                await updateModel({ ...m, isHidden: !m.isHidden });
+                                loadInitialStaticData();
+                              } catch (err: any) {
+                                alert('Помилка оновлення видимості: ' + (err.message || 'невідома помилка'));
+                              }
+                            }}
+                            className={`p-2 rounded-xl transition-colors ${
+                              m.isHidden
+                                ? 'text-amber-300 bg-amber-950/40 hover:bg-amber-950/70 border border-amber-700/40'
+                                : 'text-[#8E8B83] hover:text-[#ECE8E1] hover:bg-[#302E2A]'
+                            }`}
+                            title={m.isHidden ? 'Показати модель користувачам' : 'Приховати модель від користувачів'}
+                          >
+                            {m.isHidden ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
                           <button 
                             onClick={() => setEditingModel(m)} 
                             className="p-2 rounded-xl text-[#8E8B83] hover:text-[#ECE8E1] hover:bg-[#302E2A] transition-colors"
@@ -2067,11 +2091,35 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
                                         YouTube
                                       </span>
                                     )}
+                                    {agent.isHidden && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-700/45">
+                                        <EyeOff size={10} />
+                                        Приховано від користувачів
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  onClick={async () => {
+                                    try {
+                                      const adminName = currentUser?.first_name || currentUser?.username || 'Admin';
+                                      await updateAgent({ ...agent, isHidden: !agent.isHidden }, adminName);
+                                    } catch (err: any) {
+                                      alert('Помилка оновлення видимості: ' + (err.message || 'невідома помилка'));
+                                    }
+                                  }}
+                                  className={`p-2 rounded-xl transition-colors ${
+                                    agent.isHidden
+                                      ? 'text-amber-300 bg-amber-950/40 hover:bg-amber-950/70 border border-amber-700/40'
+                                      : 'text-[#8E8B83] hover:text-[#ECE8E1] hover:bg-[#302E2A]'
+                                  }`}
+                                  title={agent.isHidden ? 'Показати агента користувачам' : 'Приховати агента від користувачів'}
+                                >
+                                  {agent.isHidden ? <EyeOff size={16} /> : <Eye size={16} />}
+                                </button>
                                 <button
                                   onClick={() => setEditingAgent(agent)}
                                   className="p-2 rounded-xl text-[#8E8B83] hover:text-[#ECE8E1] hover:bg-[#302E2A] transition-colors"
@@ -4789,6 +4837,7 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
   const [knowledgeCutoff, setKnowledgeCutoff] = useState(
     model?.knowledgeCutoff ?? initialKnown.knowledgeCutoff ?? ''
   );
+  const [isHidden, setIsHidden] = useState<boolean>(Boolean(model?.isHidden));
 
   const applyAutoDetect = (targetApiId: string, targetType: ModelMediaType, foundApi?: Model) => {
     const inferred = inferKnownModelInfo(targetApiId, targetType, foundApi);
@@ -5156,6 +5205,38 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
           />
         </div>
 
+        <div className="bg-[#1B1A17] border border-[#32302B] rounded-2xl p-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              isHidden ? 'bg-amber-950/70 text-amber-300 border border-amber-700/50' : 'bg-[#262522] text-[#7E7B74]'
+            }`}>
+              {isHidden ? <EyeOff size={18} /> : <Eye size={18} />}
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#ECE8E1]">Приховати від користувачів</div>
+              <div className="text-[11px] text-[#8E8B83] leading-snug">
+                Модель не відображатиметься користувачам ніде, але залишиться доступною адміну для тестів
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isHidden}
+            onClick={() => setIsHidden(!isHidden)}
+            className={`w-12 h-6.5 rounded-full transition-colors relative shrink-0 ${
+              isHidden ? 'bg-amber-500' : 'bg-[#3C3934]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
+                isHidden ? 'translate-x-6' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+
         <div className="flex gap-2.5 justify-end border-t border-[#33312D] pt-4">
           <button 
             type="button"
@@ -5183,6 +5264,7 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 contextLength: contextLength.trim() || undefined,
                 releaseDate: releaseDate.trim() || undefined,
                 knowledgeCutoff: knowledgeCutoff.trim() || undefined,
+                isHidden,
               })
             } 
             className="px-5 py-2.5 text-sm font-semibold bg-[#CC785C] hover:bg-[#D97757] disabled:opacity-50 text-white rounded-xl shadow-md transition-colors"
@@ -5251,6 +5333,7 @@ function AgentFormModal({
   const [youtubeReaderEnabled, setYoutubeReaderEnabled] = useState<boolean>(agent?.youtubeReaderEnabled ?? false);
   const [searchUrl, setSearchUrl] = useState<string>(agent?.searchUrl || DEFAULT_AGENT_SEARCH_URL);
   const [color, setColor] = useState<string>(agent?.color || '#CC785C');
+  const [isHidden, setIsHidden] = useState<boolean>(Boolean(agent?.isHidden));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const agentColors = ['#CC785C', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B', '#EC4899'];
@@ -5272,7 +5355,8 @@ function AgentFormModal({
         calculatorEnabled,
         youtubeReaderEnabled,
         searchUrl: (searchUrl || DEFAULT_AGENT_SEARCH_URL).trim(),
-        color
+        color,
+        isHidden
       });
     } catch (err: any) {
       alert('Помилка збереження агента: ' + (err.message || 'невідома помилка'));
@@ -5652,6 +5736,39 @@ function AgentFormModal({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Visibility Toggle (Hide from regular users) */}
+        <div className="bg-[#1B1A17] border border-[#32302B] rounded-2xl p-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              isHidden ? 'bg-amber-950/70 text-amber-300 border border-amber-700/50' : 'bg-[#262522] text-[#7E7B74]'
+            }`}>
+              {isHidden ? <EyeOff size={18} /> : <Eye size={18} />}
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#ECE8E1]">Приховати від користувачів</div>
+              <div className="text-[11px] text-[#8E8B83] leading-snug">
+                Агент не відображатиметься користувачам ніде, але залишиться доступним адміну для тестів
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isHidden}
+            onClick={() => setIsHidden(!isHidden)}
+            className={`w-12 h-6.5 rounded-full transition-colors relative shrink-0 ${
+              isHidden ? 'bg-amber-500' : 'bg-[#3C3934]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 bg-white rounded-full shadow-sm transition-transform transform ${
+                isHidden ? 'translate-x-6' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
         </div>
 
         {/* Footer Actions */}

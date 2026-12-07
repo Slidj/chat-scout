@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Film,
   Sparkles,
+  EyeOff,
 } from 'lucide-react';
 import { ChatModelOption } from './ChatPanel';
 import { inferModelMediaType } from '../lib/api';
@@ -373,6 +374,12 @@ export function ChatModelSelectorSheet({
                           <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/40 shrink-0">
                             <Film size={9} />
                             Відео
+                          </span>
+                        )}
+                        {m.isHidden && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-700/45 shrink-0">
+                            <EyeOff size={9} />
+                            Прихована
                           </span>
                         )}
                       </div>

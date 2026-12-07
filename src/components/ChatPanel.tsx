@@ -39,6 +39,7 @@ export interface ChatModelOption {
   providerName?: string;
   providerColor?: string;
   providerLogoUrl?: string;
+  isHidden?: boolean;
 }
 
 interface ChatPanelProps {

@@ -3,7 +3,7 @@ import {
   Menu, Settings, MessageSquare, ChevronLeft, Shield, Key, Search,
   Plus, Layers, Cpu, Sparkles, X, Filter, SlidersHorizontal,
   Wallet, Mail, Gift, CreditCard, Trash2, Bot, RefreshCw,
-  Home, ChevronRight, Image as ImageIcon, Film
+  Home, ChevronRight, Image as ImageIcon, Film, EyeOff
 } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -106,16 +106,21 @@ export default function App() {
   const [isUserBlocked, setIsUserBlocked] = useState(false);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadData = async (adminOverride?: boolean) => {
     setIsLoadingData(true);
     try {
       const p = await getProviders();
       const m = await getModels();
       setProviders(p);
       setModels(m);
-      if (m.length > 0 && !activeChatModelId) {
-        const sortedDefault = sortModelsByRankAndPrice(m);
+      const canSeeHidden = adminOverride ?? isAdmin;
+      const visibleM = canSeeHidden ? m : m.filter(item => !item.isHidden);
+      const hiddenApiIds = new Set(m.filter(item => item.isHidden).map(item => item.apiModelId));
+      const sortedDefault = sortModelsByRankAndPrice(visibleM);
+      if (visibleM.length > 0 && (!activeChatModelId || (!canSeeHidden && hiddenApiIds.has(activeChatModelId)))) {
         setActiveChatModelId(sortedDefault[0].apiModelId);
+      } else if (!canSeeHidden && activeChatModelId && hiddenApiIds.has(activeChatModelId)) {
+        setActiveChatModelId('');
       }
     } catch (e) {
       console.error(e);
@@ -224,7 +229,7 @@ export default function App() {
     }
 
     setIsAdmin(isUserAdmin);
-    loadData();
+    loadData(isUserAdmin);
 
     return () => {
       unsubCoupons();
@@ -234,6 +239,22 @@ export default function App() {
       unsubAgents();
     };
   }, []);
+
+  // Ensure hidden models/agents never remain active for non-admin users
+  useEffect(() => {
+    if (isAdmin) return;
+    const hiddenApiIds = new Set(models.filter(m => m.isHidden).map(m => m.apiModelId));
+    const visibleDefault = sortModelsByRankAndPrice(models.filter(m => !m.isHidden));
+    if (activeChatModelId && hiddenApiIds.has(activeChatModelId)) {
+      setActiveChatModelId(visibleDefault[0]?.apiModelId || '');
+    }
+    if (selectedModelDetails?.isHidden) {
+      setSelectedModelDetails(null);
+    }
+    if (activeAgent && agents.some(a => a.id === activeAgent.id && a.isHidden)) {
+      setActiveAgent(null);
+    }
+  }, [isAdmin, models, agents, activeChatModelId, selectedModelDetails, activeAgent]);
 
   const unreadCouponsCount = userCoupons.filter(c => !c.isRead).length;
 
@@ -472,8 +493,11 @@ export default function App() {
       return;
     }
     setActiveAgent(null);
-    if (!activeChatModelId && models.length > 0) {
-      setActiveChatModelId(models[0].apiModelId);
+    const availableVisible = isAdmin ? models : models.filter(m => !m.isHidden);
+    const hiddenApiIds = new Set(models.filter(m => m.isHidden).map(m => m.apiModelId));
+    if ((!activeChatModelId || (!isAdmin && hiddenApiIds.has(activeChatModelId))) && availableVisible.length > 0) {
+      const sortedVisible = sortModelsByRankAndPrice(availableVisible);
+      setActiveChatModelId(sortedVisible[0].apiModelId);
     }
     setActiveChatId(null);
     setIsChatOpen(true);
@@ -485,14 +509,22 @@ export default function App() {
       setIsSettingsOpen(true);
       return;
     }
+    const availableAgents = isAdmin ? agents : agents.filter(a => !a.isHidden);
+    const availableModels = isAdmin ? models : models.filter(m => !m.isHidden);
+    const hiddenApiIds = new Set(models.filter(m => m.isHidden).map(m => m.apiModelId));
     if (chat.agentId) {
-      const matchedAgent = agents.find(a => a.id === chat.agentId) || null;
+      const matchedAgent = availableAgents.find(a => a.id === chat.agentId) || null;
       setActiveAgent(matchedAgent);
     } else {
       setActiveAgent(null);
     }
     if (chat.modelId) {
-      setActiveChatModelId(chat.modelId);
+      if (!isAdmin && hiddenApiIds.has(chat.modelId)) {
+        const sortedVisible = sortModelsByRankAndPrice(availableModels);
+        setActiveChatModelId(sortedVisible[0]?.apiModelId || '');
+      } else {
+        setActiveChatModelId(chat.modelId);
+      }
     }
     setActiveChatId(chat.id);
     setIsChatOpen(true);
@@ -518,6 +550,12 @@ export default function App() {
     setAllModelsPage(1);
   }, [searchQuery]);
 
+  const visibleModels = isAdmin ? models : models.filter(m => !m.isHidden);
+  const visibleAgents = isAdmin ? agents : agents.filter(a => !a.isHidden);
+  const hiddenCatalogApiIds = new Set(
+    models.filter(m => m.isHidden).map(m => m.apiModelId)
+  );
+
   // Filtered providers, models, and agents based on search
   const filteredProviders = providers.filter(p => 
     p.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
@@ -525,7 +563,7 @@ export default function App() {
   );
 
   const filteredModels = sortModelsByRankAndPrice(
-    models.filter(m => {
+    visibleModels.filter(m => {
       const q = searchQuery.trim().toLowerCase();
       if (!q) return true;
       const prov = providers.find(p => p.id === m.providerId);
@@ -562,7 +600,7 @@ export default function App() {
   );
 
   const sortedProviderModels = selectedProvider
-    ? sortModelsByRankAndPrice(models.filter(m => m.providerId === selectedProvider.id))
+    ? sortModelsByRankAndPrice(visibleModels.filter(m => m.providerId === selectedProvider.id))
     : [];
   const totalProviderPages = Math.max(1, Math.ceil(sortedProviderModels.length / MODELS_PER_PAGE));
   const safeProviderPage = Math.min(Math.max(1, providerPage), totalProviderPages);
@@ -646,7 +684,7 @@ export default function App() {
     );
   };
 
-  const filteredAgents = agents.filter(a => {
+  const filteredAgents = visibleAgents.filter(a => {
     const q = searchQuery.toLowerCase();
     return (
       a.name.toLowerCase().includes(q) ||
@@ -656,8 +694,12 @@ export default function App() {
     );
   });
 
+  const visibleApiModels = isAdmin
+    ? apiModels
+    : apiModels.filter(am => !hiddenCatalogApiIds.has(am.id));
+
   const enrichedChatModels = models.length > 0
-    ? sortModelsByRankAndPrice(models).map(m => {
+    ? sortModelsByRankAndPrice(visibleModels).map(m => {
         const prov = providers.find(p => p.id === m.providerId);
         const amMatch = apiModels.find(am => am.id === m.apiModelId);
         return {
@@ -673,9 +715,10 @@ export default function App() {
           providerName: prov?.name,
           providerColor: prov?.color,
           providerLogoUrl: prov?.logoUrl,
+          isHidden: m.isHidden,
         };
       })
-    : apiModels.map(am => ({
+    : visibleApiModels.map(am => ({
         id: am.id,
         name: am.name,
         tier: 'common',
@@ -870,7 +913,7 @@ export default function App() {
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
                     {filteredProviders.map((provider) => {
                       const hexColor = resolveColorToHex(provider.color);
-                      const modelCount = models.filter(m => m.providerId === provider.id).length;
+                      const modelCount = visibleModels.filter(m => m.providerId === provider.id).length;
                       return (
                         <div 
                           key={provider.id}
@@ -993,6 +1036,12 @@ export default function App() {
                                 Відео
                               </span>
                             )}
+                            {isAdmin && model.isHidden && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-700/45 shrink-0">
+                                <EyeOff size={10} />
+                                Прихована
+                              </span>
+                            )}
                           </div>
                           <p className={`text-xs mt-0.5 truncate ${getTierSubtextColor(model.tier)}`}>{prov?.name}</p>
                         </div>
@@ -1074,6 +1123,12 @@ export default function App() {
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/40 shrink-0">
                               <Film size={10} />
                               Відео
+                            </span>
+                          )}
+                          {isAdmin && model.isHidden && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-700/45 shrink-0">
+                              <EyeOff size={10} />
+                              Прихована
                             </span>
                           )}
                         </div>
@@ -1198,9 +1253,9 @@ export default function App() {
                   <Bot size={18} className="text-[#CC785C]" />
                   <span>Агенти</span>
                 </div>
-                {agents.length > 0 && (
+                {visibleAgents.length > 0 && (
                   <span className="text-[10px] font-mono text-[#8A8780] bg-[#22201D] px-2 py-0.5 rounded-full border border-[#34322E] tabular-nums">
-                    {agents.length}
+                    {visibleAgents.length}
                   </span>
                 )}
               </div>
@@ -1472,8 +1527,8 @@ export default function App() {
         unreadCouponsCount={unreadCouponsCount}
         onOpenCoupons={() => setIsCouponModalOpen(true)}
         activeChatId={activeChatId}
-        activeAgent={activeAgent ? (agents.find(a => a.id === activeAgent.id) || activeAgent) : null}
-        agents={agents}
+        activeAgent={activeAgent ? (visibleAgents.find(a => a.id === activeAgent.id) || (isAdmin ? activeAgent : null)) : null}
+        agents={visibleAgents}
         onSelectAgent={setActiveAgent}
         onBalanceChange={() => refreshApiBalance(true)}
       />

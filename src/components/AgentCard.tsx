@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   Calculator,
+  EyeOff,
   FileText,
   Film,
   Globe,
@@ -160,9 +161,17 @@ export function AgentCard({ agent, mediaType, onOpenChat }: AgentCardProps) {
               <h3 className="font-semibold text-[#ECE8E1] text-base leading-snug truncate group-hover:text-white transition-colors">
                 {agent.name}
               </h3>
-              <span className="inline-block text-[11px] font-mono text-[#CC785C] bg-[#2D221D] px-2 py-0.5 rounded-md border border-[#463128] mt-1 truncate max-w-[175px] sm:max-w-[190px]">
-                {agent.modelId}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                <span className="inline-block text-[11px] font-mono text-[#CC785C] bg-[#2D221D] px-2 py-0.5 rounded-md border border-[#463128] truncate max-w-[175px] sm:max-w-[190px]">
+                  {agent.modelId}
+                </span>
+                {agent.isHidden && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded-md border border-amber-700/45 shrink-0">
+                    <EyeOff size={10} />
+                    Прихований
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 

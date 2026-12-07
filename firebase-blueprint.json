@@ -25,7 +25,8 @@
         "outputModalities": { "type": "array", "required": false },
         "contextLength": { "type": "string", "required": false },
         "releaseDate": { "type": "string", "required": false },
-        "knowledgeCutoff": { "type": "string", "required": false }
+        "knowledgeCutoff": { "type": "string", "required": false },
+        "isHidden": { "type": "boolean", "required": false }
       }
     },
     "Agent": {
@@ -40,7 +41,8 @@
         "wikipediaEnabled": { "type": "boolean", "required": false },
         "calculatorEnabled": { "type": "boolean", "required": false },
         "youtubeReaderEnabled": { "type": "boolean", "required": false },
-        "searchUrl": { "type": "string", "required": true }
+        "searchUrl": { "type": "string", "required": true },
+        "isHidden": { "type": "boolean", "required": false }
       }
     }
   }

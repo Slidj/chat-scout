@@ -9,6 +9,7 @@ import {
   FileText,
   Mic,
   ArrowRight,
+  EyeOff,
 } from 'lucide-react';
 import { AiModel, ModelModality, Provider } from '../types';
 import { inferModelMediaType, Model } from '../lib/api';
@@ -334,6 +335,15 @@ export function ModelDetailsSheet({
                     <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
                       <Film size={12} />
                       Відео
+                    </span>
+                  </>
+                )}
+                {renderedModel.isHidden && (
+                  <>
+                    <span aria-hidden="true" className="text-[#5E5B54]">·</span>
+                    <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
+                      <EyeOff size={12} />
+                      Прихована
                     </span>
                   </>
                 )}

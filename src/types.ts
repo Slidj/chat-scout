@@ -49,6 +49,7 @@ export interface AiModel {
   contextLength?: string;
   releaseDate?: string;
   knowledgeCutoff?: string;
+  isHidden?: boolean;
 }
 
 export interface Agent {
@@ -67,4 +68,5 @@ export interface Agent {
   createdAt?: string;
   updatedAt?: string;
   createdBy?: string;
+  isHidden?: boolean;
 }
