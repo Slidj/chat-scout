@@ -20,7 +20,7 @@ import {
   getSavedUserChannelKeys,
   getEffectivePrimaryApiKey,
   mergeChannelModels,
-  fetchApiBalance,
+  fetchBestUserApiBalance,
   ApiBalanceInfo,
   Model,
   inferModelMediaType
@@ -94,7 +94,12 @@ export default function App() {
   const [apiBalance, setApiBalance] = useState<ApiBalanceInfo | null>(null);
   const [isLoadingBalance, setIsLoadingBalance] = useState(false);
   const [balanceError, setBalanceError] = useState<string | null>(null);
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const lastBalanceFetchRef = useRef<number>(0);
+  const balanceRateLimitUntilRef = useRef<number>(0);
+  const balanceInFlightRef = useRef<Promise<void> | null>(null);
+  const lastModelsFetchRef = useRef<{ signature: string; timestamp: number }>({ signature: '', timestamp: 0 });
+  const modelsInFlightRef = useRef<Promise<void> | null>(null);
 
   const [tgUser, setTgUser] = useState<any>(null);
   const [isUserBlocked, setIsUserBlocked] = useState(false);
@@ -241,26 +246,128 @@ export default function App() {
       return;
     }
     const now = Date.now();
-    if (!force && now - lastBalanceFetchRef.current < 2500) {
+    if (now < balanceRateLimitUntilRef.current) {
       return;
     }
+    if (balanceInFlightRef.current) {
+      return balanceInFlightRef.current;
+    }
+    const minIntervalMs = force ? 4500 : 15000;
+    if (now - lastBalanceFetchRef.current < minIntervalMs) {
+      return;
+    }
+
     lastBalanceFetchRef.current = now;
     setIsLoadingBalance(true);
-    try {
-      const info = await fetchApiBalance(keyToUse);
-      if (info) {
-        setApiBalance(info);
-        setBalanceError(null);
+
+    const run = (async () => {
+      try {
+        const info = await fetchBestUserApiBalance(apiKey || keyToUse);
+        if (info) {
+          setApiBalance(info);
+          setBalanceError(null);
+        }
+      } catch (err: any) {
+        if (err?.statusCode === 429 || err?.message?.includes('429')) {
+          balanceRateLimitUntilRef.current = Date.now() + 60000;
+          setBalanceError((prev) => prev || 'Ліміт 429');
+        } else if (err?.message?.includes('Невірний API ключ')) {
+          setApiBalance(null);
+          setBalanceError('Невірний ключ');
+        }
+      } finally {
+        setIsLoadingBalance(false);
+        balanceInFlightRef.current = null;
       }
-    } catch (err: any) {
-      if (err?.message?.includes('Невірний API ключ')) {
-        setApiBalance(null);
-        setBalanceError('Невірний ключ');
-      }
-    } finally {
-      setIsLoadingBalance(false);
-    }
+    })();
+
+    balanceInFlightRef.current = run;
+    return run;
   }, [apiKey]);
+
+  const loadApiModels = async (key: string, force = false) => {
+    if (modelsInFlightRef.current) {
+      return modelsInFlightRef.current;
+    }
+
+    const savedAdminChannels = getSavedAdminChannelKeys();
+    const savedUserChannels = getSavedUserChannelKeys();
+    const trimmedUserKey = (key || '').trim();
+
+    // Deduplicate identical keys across user & admin channels so we never burst duplicate /v1/models calls
+    const userUniqueKeys = new Set(
+      [trimmedUserKey, savedUserChannels.lower, savedUserChannels.medium, savedUserChannels.high]
+        .map((k) => (k || '').trim())
+        .filter(Boolean)
+    );
+    const dedupedAdminChannels = {
+      lower: userUniqueKeys.has((savedAdminChannels.lower || '').trim()) ? '' : (savedAdminChannels.lower || '').trim(),
+      medium: userUniqueKeys.has((savedAdminChannels.medium || '').trim()) ? '' : (savedAdminChannels.medium || '').trim(),
+      high: userUniqueKeys.has((savedAdminChannels.high || '').trim()) ? '' : (savedAdminChannels.high || '').trim(),
+    };
+    const adminUsedSet = new Set([dedupedAdminChannels.lower, dedupedAdminChannels.medium, dedupedAdminChannels.high].filter(Boolean));
+    const userChannelSet = new Set(
+      [savedUserChannels.lower, savedUserChannels.medium, savedUserChannels.high]
+        .map((k) => (k || '').trim())
+        .filter(Boolean)
+    );
+    const extraPrimaryKey = trimmedUserKey && !userChannelSet.has(trimmedUserKey) && !adminUsedSet.has(trimmedUserKey)
+      ? trimmedUserKey
+      : '';
+
+    const signature = JSON.stringify([
+      savedUserChannels.lower,
+      savedUserChannels.medium,
+      savedUserChannels.high,
+      dedupedAdminChannels.lower,
+      dedupedAdminChannels.medium,
+      dedupedAdminChannels.high,
+      extraPrimaryKey
+    ]);
+    const now = Date.now();
+    if (!force && lastModelsFetchRef.current.signature === signature && now - lastModelsFetchRef.current.timestamp < 30000) {
+      return;
+    }
+
+    const run = (async () => {
+      try {
+        lastModelsFetchRef.current = { signature, timestamp: Date.now() };
+        const batches: Array<{ group?: 'lower' | 'medium' | 'high'; models: Model[] }> = [];
+
+        if (savedUserChannels.lower || savedUserChannels.medium || savedUserChannels.high) {
+          try {
+            const userChRes = await fetchModelsFromChannels(savedUserChannels);
+            if (userChRes.models.length > 0) batches.push({ models: userChRes.models });
+          } catch {}
+        }
+
+        if (extraPrimaryKey) {
+          try {
+            const primaryRes = await fetchModels(extraPrimaryKey);
+            if (primaryRes.length > 0) batches.push({ models: primaryRes });
+          } catch {}
+        }
+
+        if (dedupedAdminChannels.lower || dedupedAdminChannels.medium || dedupedAdminChannels.high) {
+          try {
+            const adminRes = await fetchModelsFromChannels(dedupedAdminChannels);
+            if (adminRes.models.length > 0) batches.push({ models: adminRes.models });
+          } catch {}
+        }
+
+        if (batches.length > 0) {
+          setApiModels(mergeChannelModels(batches));
+        }
+      } catch (error) {
+        console.error("Error loading models from API", error);
+      } finally {
+        modelsInFlightRef.current = null;
+      }
+    })();
+
+    modelsInFlightRef.current = run;
+    return run;
+  };
 
   useEffect(() => {
     const savedAdminKeys = getSavedAdminChannelKeys();
@@ -272,91 +379,45 @@ export default function App() {
     const effectiveKey = getEffectivePrimaryApiKey(apiKey);
 
     if (effectiveKey) {
-      loadApiModels(effectiveKey);
+      loadApiModels(effectiveKey, settingsVersion > 0);
       refreshApiBalance(true, effectiveKey);
     } else {
       setApiBalance(null);
       setBalanceError(null);
       if (hasAnyChannelKeys) {
-        loadApiModels('');
+        loadApiModels('', settingsVersion > 0);
       }
     }
-  }, [apiKey, refreshApiBalance]);
+  }, [apiKey, settingsVersion, refreshApiBalance]);
 
-  // Refresh live balance whenever drawer is opened or app returns to foreground
+  // Refresh live balance whenever drawer is opened (respects cooldown inside refreshApiBalance)
   useEffect(() => {
     const effectiveKey = getEffectivePrimaryApiKey(apiKey);
     if (isDrawerOpen && effectiveKey) {
-      refreshApiBalance(true, effectiveKey);
+      refreshApiBalance(false, effectiveKey);
     }
   }, [isDrawerOpen, apiKey, refreshApiBalance]);
 
   useEffect(() => {
-    const onFocusOrVisible = () => {
+    const onVisibilityChange = () => {
       const effectiveKey = getEffectivePrimaryApiKey(apiKey);
       if (document.visibilityState === 'visible' && effectiveKey) {
         refreshApiBalance(false, effectiveKey);
       }
     };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [apiKey, refreshApiBalance]);
-
-  const loadApiModels = async (key: string) => {
-    try {
-      const savedAdminChannels = getSavedAdminChannelKeys();
-      const savedUserChannels = getSavedUserChannelKeys();
-      const trimmedUserKey = (key || '').trim();
-      const knownKeys = new Set(
-        [
-          savedAdminChannels.lower,
-          savedAdminChannels.medium,
-          savedAdminChannels.high,
-          savedUserChannels.lower,
-          savedUserChannels.medium,
-          savedUserChannels.high,
-        ]
-          .map((k) => (k || '').trim())
-          .filter(Boolean)
-      );
-      const batches: Array<{ group?: 'lower' | 'medium' | 'high'; models: Model[] }> = [];
-
-      const [adminRes, userChannelRes, primaryRes] = await Promise.allSettled([
-        fetchModelsFromChannels(savedAdminChannels),
-        fetchModelsFromChannels(savedUserChannels),
-        trimmedUserKey && !knownKeys.has(trimmedUserKey)
-          ? fetchModels(trimmedUserKey)
-          : Promise.resolve([] as Model[])
-      ]);
-
-      if (adminRes.status === 'fulfilled' && adminRes.value.models.length > 0) {
-        batches.push({ models: adminRes.value.models });
-      }
-      if (userChannelRes.status === 'fulfilled' && userChannelRes.value.models.length > 0) {
-        batches.push({ models: userChannelRes.value.models });
-      }
-      if (primaryRes.status === 'fulfilled' && primaryRes.value.length > 0) {
-        batches.push({ models: primaryRes.value });
-      }
-
-      if (batches.length > 0) {
-        setApiModels(mergeChannelModels(batches));
-      }
-    } catch (error) {
-      console.error("Error loading models from API", error);
-    }
-  };
 
   const handleSaveApiKey = (key: string) => {
     setApiKey(key);
     localStorage.setItem('app_api_key', key);
-    const effectiveKey = getEffectivePrimaryApiKey(key);
-    loadApiModels(effectiveKey);
-    refreshApiBalance(true, effectiveKey);
+    lastBalanceFetchRef.current = 0;
+    balanceRateLimitUntilRef.current = 0;
+    setBalanceError(null);
+    setSettingsVersion((v) => v + 1);
   };
 
   const goHome = () => {
@@ -1386,11 +1447,13 @@ export default function App() {
 
               const balanceTooltip = !effectiveUserApiKey
                 ? 'Вкажіть API ключ'
-                : apiBalance && apiBalance.remainingUah !== null && apiBalance.remainingUsd !== null
-                  ? `Баланс: ${formatUah(apiBalance.remainingUah)} (${formatUsd(apiBalance.remainingUsd)}) • Натисніть, щоб оновити`
-                  : apiBalance?.source === 'usage_only'
-                    ? 'Ключ не передає залишок балансу. Увімкніть «Allow querying user quota» в налаштуваннях ключа на scout-ai.pp.ua або перевипустіть ключ.'
-                    : 'Натисніть, щоб оновити баланс';
+                : balanceError === 'Ліміт 429'
+                  ? 'Забагато запитів (429) на scout-ai.pp.ua — зачекайте хвилину і натисніть, щоб оновити'
+                  : apiBalance && apiBalance.remainingUah !== null && apiBalance.remainingUsd !== null
+                    ? `Баланс: ${formatUah(apiBalance.remainingUah)} (${formatUsd(apiBalance.remainingUsd)}) • Натисніть, щоб оновити`
+                    : apiBalance?.source === 'usage_only'
+                      ? 'Ключ не передає залишок балансу. Увімкніть «Разрешить просмотр квоты пользователя» в налаштуваннях ключа на scout-ai.pp.ua або перевипустіть ключ.'
+                      : 'Натисніть, щоб оновити баланс';
 
               return (
                 <div className="pt-3.5 border-t border-[#2C2B27] flex items-center justify-between gap-2.5">
@@ -1401,6 +1464,8 @@ export default function App() {
                         setIsSettingsOpen(true);
                         setIsDrawerOpen(false);
                       } else {
+                        balanceRateLimitUntilRef.current = 0;
+                        lastBalanceFetchRef.current = 0;
                         refreshApiBalance(true);
                       }
                     }}

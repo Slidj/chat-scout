@@ -490,7 +490,10 @@ async function fetchWithFallback(path: string, options: RequestInit) {
   let lastError: any = null;
   for (const baseUrl of BASE_URLS) {
     try {
-      const response = await fetch(`${baseUrl}${path}`, options);
+      const response = await fetch(`${baseUrl}${path}`, {
+        credentials: 'omit',
+        ...options
+      });
       if (response.status === 401) {
         const authErr: any = new Error("Невірний API ключ (помилка 401). Перевірте налаштування.");
         authErr.statusCode = 401;
@@ -521,6 +524,8 @@ async function fetchWithFallback(path: string, options: RequestInit) {
       if (
         error?.statusCode === 401 ||
         error?.statusCode === 402 ||
+        error?.statusCode === 429 ||
+        error?.isRateLimit ||
         error?.isGroupAccess ||
         (error?.message && (error.message.includes("401") || error.message.includes("402")))
       ) {
@@ -847,8 +852,8 @@ export function mergeChannelModels(
 }
 
 /**
- * Fetches /v1/models in parallel across all configured scout-ai.pp.ua channels (lower, medium, high)
- * and merges/deduplicates models while tracking per-channel counts and errors.
+ * Fetches /v1/models sequentially with gentle spacing across configured scout-ai.pp.ua channels
+ * (lower, medium, high), deduplicating identical keys to avoid tripping server 429 rate limits.
  */
 export async function fetchModelsFromChannels(
   keys: Partial<Record<ChannelGroup, string>>
@@ -865,30 +870,47 @@ export async function fetchModelsFromChannels(
     return { models: [], perChannel: {} };
   }
 
-  const results = await Promise.allSettled(
-    activeEntries.map(async (entry) => ({
-      group: entry.group,
-      models: await fetchModels(entry.apiKey)
-    }))
-  );
-
   const perChannel: Partial<Record<ChannelGroup, ChannelSyncStat>> = {};
   const successfulBatches: Array<{ group: ChannelGroup; models: Model[] }> = [];
+  const keyCache = new Map<string, Model[]>();
   let firstError: Error | null = null;
+  let rateLimited = false;
 
-  results.forEach((res, idx) => {
-    const group = activeEntries[idx].group;
-    if (res.status === 'fulfilled') {
-      perChannel[group] = { count: res.value.models.length, ok: true };
-      successfulBatches.push(res.value);
-    } else {
-      const msg = res.reason?.message || 'Помилка завантаження';
-      perChannel[group] = { count: 0, ok: false, error: msg };
+  for (let idx = 0; idx < activeEntries.length; idx++) {
+    const entry = activeEntries[idx];
+
+    if (keyCache.has(entry.apiKey)) {
+      const cached = keyCache.get(entry.apiKey)!;
+      perChannel[entry.group] = { count: cached.length, ok: true };
+      successfulBatches.push({ group: entry.group, models: cached });
+      continue;
+    }
+
+    if (rateLimited) {
+      perChannel[entry.group] = { count: 0, ok: false, error: 'Тимчасове обмеження запитів (429)' };
+      continue;
+    }
+
+    if (idx > 0) {
+      await sleepWithAbort(180);
+    }
+
+    try {
+      const models = await fetchModels(entry.apiKey);
+      keyCache.set(entry.apiKey, models);
+      perChannel[entry.group] = { count: models.length, ok: true };
+      successfulBatches.push({ group: entry.group, models });
+    } catch (err: any) {
+      const msg = err?.message || 'Помилка завантаження';
+      perChannel[entry.group] = { count: 0, ok: false, error: msg };
       if (!firstError) {
-        firstError = res.reason instanceof Error ? res.reason : new Error(msg);
+        firstError = err instanceof Error ? err : new Error(msg);
+      }
+      if (err?.statusCode === 429 || err?.isRateLimit || /429|перевантажена/i.test(msg)) {
+        rateLimited = true;
       }
     }
-  });
+  }
 
   if (successfulBatches.length === 0 && firstError) {
     throw firstError;
@@ -913,11 +935,11 @@ export interface ApiBalanceInfo {
 }
 
 /**
- * Fetches live remaining balance for the user's personal API key from scout-ai.pp.ua (New API).
+ * Fetches live remaining balance for a personal API key from scout-ai.pp.ua (New API).
  * Note: New API /api/usage/token/ returns raw internal quota units (500,000 = $1 USD).
  * When a token has unlimited_quota enabled, that only disables the per-key cap ("fuse")
  * so requests draw directly from the user's real account balance (d.user_quota.total_available).
- * We always extract the actual numeric balance and never report "unlimited".
+ * Never fires extra requests if 429 rate limit is returned.
  */
 export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | null> {
   const cleanKey = (apiKey || '').trim();
@@ -932,18 +954,22 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
   const quotaToUsd = (quota: number) => Math.max(0, quota / SCOUT_QUOTA_PER_UNIT);
   const usdToUah = (usd: number) => Math.max(0, usd * SCOUT_UAH_EXCHANGE_RATE);
 
-  // Helper for OpenAI-compatible /v1/dashboard/billing/subscription + /usage
-  // Note: New API returns `hard_limit_usd = 100000000` sentinel when DisplayTokenStatEnabled=true & token.UnlimitedQuota=true.
   const fetchOpenAiStyleBilling = async (): Promise<{
     remainingUsd: number | null;
     usedUsd: number;
   } | null> => {
     const subRes = await fetch(`${baseRoot}/v1/dashboard/billing/subscription`, {
       method: 'GET',
+      credentials: 'omit',
       headers: authHeaders
     });
     if (subRes.status === 401) {
       throw new Error('Невірний API ключ');
+    }
+    if (subRes.status === 429) {
+      const rlErr: any = new Error('Ліміт запитів (429)');
+      rlErr.statusCode = 429;
+      throw rlErr;
     }
     if (!subRes.ok) return null;
 
@@ -953,6 +979,14 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
     const hardLimit = Number(subData?.hard_limit_usd ?? subData?.system_hard_limit_usd);
     if (!Number.isFinite(hardLimit)) return null;
 
+    // 100000000 is New API's sentinel when token.UnlimitedQuota hides account balance here
+    if (hardLimit >= 10000000) {
+      return {
+        remainingUsd: null,
+        usedUsd: 0
+      };
+    }
+
     const end = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const start = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
     const fmt = (d: Date) => d.toISOString().split('T')[0];
@@ -961,7 +995,7 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
     try {
       const usageRes = await fetch(
         `${baseRoot}/v1/dashboard/billing/usage?start_date=${fmt(start)}&end_date=${fmt(end)}`,
-        { method: 'GET', headers: authHeaders }
+        { method: 'GET', credentials: 'omit', headers: authHeaders }
       );
       if (usageRes.ok) {
         const usageData = await usageRes.json();
@@ -971,14 +1005,6 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
         }
       }
     } catch {}
-
-    // 100000000 is New API's hardcoded sentinel when token.UnlimitedQuota hides real balance on subscription endpoint
-    if (hardLimit >= 10000000) {
-      return {
-        remainingUsd: null,
-        usedUsd
-      };
-    }
 
     return {
       remainingUsd: Math.max(0, hardLimit - usedUsd),
@@ -990,10 +1016,16 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
   try {
     const res = await fetch(`${baseRoot}/api/usage/token/`, {
       method: 'GET',
+      credentials: 'omit',
       headers: authHeaders
     });
     if (res.status === 401) {
       throw new Error('Невірний API ключ');
+    }
+    if (res.status === 429) {
+      const rlErr: any = new Error('Ліміт запитів (429)');
+      rlErr.statusCode = 429;
+      throw rlErr;
     }
     if (res.ok) {
       const json = await res.json();
@@ -1009,7 +1041,7 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
         ? quotaToUsd(userUsedRaw)
         : (Number.isFinite(tokenUsedRaw) ? quotaToUsd(tokenUsedRaw) : 0);
 
-      // Prefer user_quota.total_available — this is the real account balance even when token has unlimited_quota=true
+      // Prefer user_quota.total_available — real account balance even when token has unlimited_quota=true
       if (d?.user_quota && Number.isFinite(userAvailRaw)) {
         const remainingUsd = quotaToUsd(userAvailRaw);
         return {
@@ -1018,21 +1050,6 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
           usedUsd,
           usedUah: usdToUah(usedUsd),
           source: 'user_quota',
-          updatedAt: Date.now()
-        };
-      }
-
-      // If token lacks user_quota (AllowUserQuotaQuery disabled), try subscription endpoint
-      const subBilling = await fetchOpenAiStyleBilling().catch(() => null);
-      if (subBilling && subBilling.remainingUsd !== null) {
-        const remainingUsd = subBilling.remainingUsd;
-        const effectiveUsed = subBilling.usedUsd > 0 ? subBilling.usedUsd : usedUsd;
-        return {
-          remainingUsd,
-          remainingUah: usdToUah(remainingUsd),
-          usedUsd: effectiveUsed,
-          usedUah: usdToUah(effectiveUsed),
-          source: 'subscription',
           updatedAt: Date.now()
         };
       }
@@ -1050,24 +1067,23 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
         };
       }
 
-      // Key is unlimited AND server withheld user_quota from this token: show real spent amount instead of "Unlimited"
-      const finalUsed = subBilling ? Math.max(usedUsd, subBilling.usedUsd) : usedUsd;
+      // Key is unlimited and server withheld user_quota from this token (do not fire 2 extra billing calls)
       return {
         remainingUsd: null,
         remainingUah: null,
-        usedUsd: finalUsed,
-        usedUah: usdToUah(finalUsed),
+        usedUsd,
+        usedUah: usdToUah(usedUsd),
         source: 'usage_only',
         updatedAt: Date.now()
       };
     }
   } catch (err: any) {
-    if (err?.message?.includes('Невірний API ключ')) {
+    if (err?.message?.includes('Невірний API ключ') || err?.statusCode === 429 || err?.message?.includes('429')) {
       throw err;
     }
   }
 
-  // 2. Fallback: OpenAI-compatible billing endpoints
+  // 2. Fallback: OpenAI-compatible billing endpoints (only if /api/usage/token/ was unavailable)
   try {
     const subBilling = await fetchOpenAiStyleBilling();
     if (!subBilling) return null;
@@ -1090,11 +1106,57 @@ export async function fetchApiBalance(apiKey: string): Promise<ApiBalanceInfo | 
       updatedAt: Date.now()
     };
   } catch (err: any) {
-    if (err?.message?.includes('Невірний API ключ')) {
+    if (err?.message?.includes('Невірний API ключ') || err?.statusCode === 429 || err?.message?.includes('429')) {
       throw err;
     }
     return null;
   }
+}
+
+/**
+ * Checks the user's configured keys (primary + lower/medium/high) sequentially until one returns
+ * the numeric account balance, avoiding redundant requests and aborting immediately on 429.
+ */
+export async function fetchBestUserApiBalance(primaryApiKey?: string): Promise<ApiBalanceInfo | null> {
+  const userCh = getSavedUserChannelKeys();
+  const candidates = Array.from(
+    new Set(
+      [primaryApiKey, userCh.lower, userCh.medium, userCh.high]
+        .map((k) => (k || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (candidates.length === 0) return null;
+
+  let fallbackInfo: ApiBalanceInfo | null = null;
+  let lastAuthErr: Error | null = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) {
+      await sleepWithAbort(180);
+    }
+    try {
+      const info = await fetchApiBalance(candidates[i]);
+      if (info && info.remainingUah !== null) {
+        return info;
+      }
+      if (info && !fallbackInfo) {
+        fallbackInfo = info;
+      }
+    } catch (err: any) {
+      if (err?.statusCode === 429 || err?.message?.includes('429')) {
+        throw err;
+      }
+      if (err?.message?.includes('Невірний API ключ')) {
+        lastAuthErr = err;
+        continue;
+      }
+    }
+  }
+
+  if (fallbackInfo) return fallbackInfo;
+  if (lastAuthErr) throw lastAuthErr;
+  return null;
 }
 
 /**
@@ -2322,6 +2384,7 @@ async function streamChatResponseWithKey(
           lastApiCallAt = Date.now();
           const response = await fetch(`${baseUrl}/chat/completions`, {
             method: 'POST',
+            credentials: 'omit',
             headers: {
               'Authorization': `Bearer ${apiKey}`,
               'Content-Type': 'application/json',
@@ -3047,6 +3110,7 @@ async function generateMediaImageWithKey(
   // 1. Primary: OpenAI / New API /v1/images/generations
   const imgRes = await fetch(`${baseUrl}/images/generations`, {
     method: 'POST',
+    credentials: 'omit',
     headers,
     body: JSON.stringify({
       model: modelId,
@@ -3209,6 +3273,7 @@ async function generateMediaVideoWithKey(
   let submitRoute: 'video/generations' | 'videos' = 'video/generations';
   let submitRes = await fetch(`${baseUrl}/video/generations`, {
     method: 'POST',
+    credentials: 'omit',
     headers,
     body: JSON.stringify({ model: modelId, prompt: effectivePrompt }),
     signal
@@ -3219,6 +3284,7 @@ async function generateMediaVideoWithKey(
     submitRoute = 'videos';
     submitRes = await fetch(`${baseUrl}/videos`, {
       method: 'POST',
+      credentials: 'omit',
       headers,
       body: JSON.stringify({ model: modelId, prompt: effectivePrompt }),
       signal
@@ -3237,6 +3303,7 @@ async function generateMediaVideoWithKey(
     options?.onStatusChange?.('Генерую відео...');
     const chatRes = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
+      credentials: 'omit',
       headers,
       body: JSON.stringify({
         model: modelId,
