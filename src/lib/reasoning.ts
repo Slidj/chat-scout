@@ -2,9 +2,12 @@ import { ModelMediaType, ReasoningEffort, ReasoningSupportOverride } from '../ty
 
 export type ApiReasoningEffortValue = 'low' | 'medium' | 'high' | 'xhigh';
 
+export type ReasoningEngineMode = 'native' | 'universal' | 'none';
+
 export interface ModelReasoningProfile {
   supported: boolean;
   configurable: boolean;
+  reasoningMode: ReasoningEngineMode;
   defaultActive: boolean;
   alwaysOn: boolean;
   availableEfforts: ReasoningEffort[];
@@ -57,7 +60,7 @@ export const REASONING_EFFORT_META: Record<ReasoningEffort, ReasoningEffortMeta>
     id: 'max',
     label: 'Максимальний',
     shortLabel: 'Макс',
-    description: 'Надвисокий рівень зусиль (xhigh / макс. бюджет) для найскладніших задач.',
+    description: 'Надвисокий рівень зусиль (xhigh / глибока самоперевірка) для найскладніших задач.',
     costHint: 'Макс. витрата балансу й часу'
   }
 };
@@ -104,7 +107,6 @@ function hasDescriptionReasoningHint(descLower: string): boolean {
 function extractVersionNearFamily(text: string, familyRegex: RegExp): number | null {
   if (!familyRegex.test(text)) return null;
 
-  // Check explicit major.minor or major-minor pairs next to family/subfamily keyword (ignoring 4+ digit dates like 20260901)
   const matches = text.matchAll(
     /(?:claude|cloude|sonnet|opus|haiku|gpt|gemini|gemma|deepseek|grok|qwen|glm|seed|v)[\s._/-]*(\d{1,2})(?!\d)(?:[._-](\d)(?!\d))?/gi
   );
@@ -125,9 +127,11 @@ function extractVersionNearFamily(text: string, familyRegex: RegExp): number | n
 }
 
 /**
- * Automatically detects whether a model supports configurable reasoning effort,
- * which API effort values it accepts (including xhigh/max), and whether the
- * upstream provider keeps thinking enabled by default in standard (`auto`) mode.
+ * Universal reasoning capability detector for ALL model generations (older, mid-tier, and flagship):
+ * - 'native': model/gateway supports API `reasoning_effort` (auto-falls back to universal CoT if rejected)
+ * - 'universal': classic/older or uncatalogued text models (e.g. GPT-4o-mini, GPT-4.1, Claude 3.5, Gemini 2.0, Llama)
+ *   where selecting an effort activates structured hidden <think> reasoning without sending unsupported API params
+ * - 'none': image/video/audio media models or explicitly disabled by Admin
  */
 export function detectModelReasoningProfile(params: {
   modelId: string;
@@ -148,6 +152,7 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: false,
       configurable: false,
+      reasoningMode: 'none',
       defaultActive: false,
       alwaysOn: false,
       availableEfforts: ['auto'],
@@ -163,6 +168,7 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: false,
       configurable: false,
+      reasoningMode: 'none',
       defaultActive: false,
       alwaysOn: false,
       availableEfforts: ['auto'],
@@ -178,15 +184,16 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: true,
       configurable: true,
+      reasoningMode: 'native',
       defaultActive: isAlways,
       alwaysOn: false,
       availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
       maxApiValue: 'xhigh',
-      familyLabel: isAlways ? 'Мислення активне за замовчуванням' : 'Кероване міркування',
+      familyLabel: isAlways ? 'Нативний (завжди увімк.)' : 'Нативний (за запитом)',
       defaultBehaviorUk: isAlways
         ? 'Мислення завжди активне у стандартному режимі; вибір зусиль регулює баланс між глибиною, часом та вартістю.'
         : 'У режимі «Авто» модель працює стандартно, а вибір рівня активує розширені міркування.',
-      parameterNoteUk: 'Налаштовано адміністратором (автоадаптація на шлюзі)'
+      parameterNoteUk: 'Налаштовано адміністратором (нативний + авторезерв CoT)'
     };
   }
 
@@ -201,6 +208,7 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: false,
       configurable: false,
+      reasoningMode: 'none',
       defaultActive: false,
       alwaysOn: false,
       availableEfforts: ['auto'],
@@ -215,17 +223,20 @@ export function detectModelReasoningProfile(params: {
   const descAlwaysActive = hasAlwaysActiveThinkingHint(descLower);
   const descHasReasoning = hasDescriptionReasoningHint(descLower);
 
+  // Instant / Non-thinking variants don't use native reasoning_effort, so use Universal CoT on demand
   if (isExplicitNonThinkingVariant(combined) && !apiAdvertisesReasoning && !descHasReasoning) {
     return {
-      supported: false,
-      configurable: false,
+      supported: true,
+      configurable: true,
+      reasoningMode: 'universal',
       defaultActive: false,
       alwaysOn: false,
-      availableEfforts: ['auto'],
+      availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
       maxApiValue: 'high',
-      familyLabel: 'Швидка модель без міркувань',
-      defaultBehaviorUk: 'Ця версія працює у швидкому режимі без прихованого ланцюжка міркувань.',
-      parameterNoteUk: 'Працює у стандартному швидкому режимі'
+      familyLabel: 'Швидка модель · Універсальний CoT',
+      defaultBehaviorUk:
+        'Модель працює у швидкому режимі («Авто»). Вибір рівня нижче активує прихований покроковий аналіз перед відповіддю.',
+      parameterNoteUk: 'Універсальний покроковий режим (<think>)'
     };
   }
 
@@ -244,6 +255,7 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: isAlwaysOnDefault,
         alwaysOn: false,
         availableEfforts: isAdaptiveGen
@@ -255,8 +267,8 @@ export function detectModelReasoningProfile(params: {
           ? 'Мислення активне за замовчуванням — рівень зусиль дозволяє збалансувати глибину аналізу, затримку та вартість.'
           : 'У режимі «Авто» модель відповідає швидко, а при виборі рівня вмикає розширені міркування.',
         parameterNoteUk: isAdaptiveGen
-          ? 'Підтримує зусилля міркувань (low / medium / high / max)'
-          : 'Підтримує Extended Thinking (low / medium / high)'
+          ? 'Нативний API (low / medium / high / max)'
+          : 'Нативний Extended Thinking (low / medium / high)'
       };
     }
   }
@@ -271,6 +283,7 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: true,
       configurable: true,
+      reasoningMode: 'native',
       defaultActive: true,
       alwaysOn: isOss,
       availableEfforts: supportsXhigh ? ['auto', 'low', 'medium', 'high', 'max'] : ['auto', 'low', 'medium', 'high'],
@@ -282,8 +295,8 @@ export function detectModelReasoningProfile(params: {
           : 'OpenAI GPT-5+',
       defaultBehaviorUk: 'У режимі «Авто» міркування увімкнені за замовчуванням із динамічною глибиною.',
       parameterNoteUk: supportsXhigh
-        ? 'Підтримує reasoning_effort: low / medium / high / xhigh'
-        : 'Підтримує reasoning_effort: low / medium / high'
+        ? 'Нативний reasoning_effort: low / medium / high / xhigh'
+        : 'Нативний reasoning_effort: low / medium / high'
     };
   }
 
@@ -293,6 +306,7 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: true,
       configurable: !isFixedMini || apiAdvertisesReasoning,
+      reasoningMode: 'native',
       defaultActive: true,
       alwaysOn: true,
       availableEfforts:
@@ -308,8 +322,8 @@ export function detectModelReasoningProfile(params: {
         isFixedMini && !apiAdvertisesReasoning
           ? 'Фіксований режим міркувань провайдера'
           : isO3Pro
-            ? 'Підтримує reasoning_effort: low / medium / high / xhigh'
-            : 'Підтримує reasoning_effort: low / medium / high'
+            ? 'Нативний reasoning_effort: low / medium / high / xhigh'
+            : 'Нативний reasoning_effort: low / medium / high'
     };
   }
 
@@ -325,6 +339,7 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: true,
         alwaysOn: isProAlways,
         availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
@@ -332,7 +347,7 @@ export function detectModelReasoningProfile(params: {
         familyLabel: /pro/i.test(combined) ? 'Google Gemini Thinking Pro' : 'Google Gemini Thinking',
         defaultBehaviorUk:
           'У режимі «Авто» провайдер Google утримує міркування активними з динамічним бюджетом токенів.',
-        parameterNoteUk: 'Підтримує reasoning_effort (адаптується до thinking бюджету)'
+        parameterNoteUk: 'Нативний reasoning_effort (адаптується до thinking бюджету)'
       };
     }
   }
@@ -343,13 +358,14 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: true,
         alwaysOn: false,
         availableEfforts: ['auto', 'low', 'medium', 'high'],
         maxApiValue: 'high',
         familyLabel: 'Google Gemma Thinking',
         defaultBehaviorUk: 'Gemma підтримує внутрішнє обмірковування; у режимі «Авто» сама регулює глибину.',
-        parameterNoteUk: 'Керування через reasoning_effort (автоматична адаптація на шлюзі)'
+        parameterNoteUk: 'Нативний reasoning_effort (автоадаптація на шлюзі)'
       };
     }
   }
@@ -360,13 +376,14 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: true,
         alwaysOn: true,
         availableEfforts: ['auto', 'low', 'medium', 'high'],
         maxApiValue: 'high',
         familyLabel: 'DeepSeek Reasoner',
         defaultBehaviorUk: 'Модель DeepSeek R1/R2/Reasoner завжди виконує логічне обмірковування за замовчуванням.',
-        parameterNoteUk: 'Передає reasoning_effort (якщо канал підтримує, інакше працює стандартний режим)'
+        parameterNoteUk: 'Нативний reasoning_effort (з авторезервом CoT)'
       };
     }
     const dsVer = extractVersionNearFamily(combined, /deepseek|v/i);
@@ -374,6 +391,7 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: (dsVer !== null && dsVer >= 4.0) || descAlwaysActive,
         alwaysOn: false,
         availableEfforts: ['auto', 'low', 'medium', 'high'],
@@ -383,7 +401,7 @@ export function detectModelReasoningProfile(params: {
           dsVer !== null && dsVer >= 4.0
             ? 'Модель підтримує глибоке міркування та регулювання зусиль.'
             : 'У режимі «Авто» модель відповідає без тривалих роздумів, а при виборі рівня активує thinking.',
-        parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+        parameterNoteUk: 'Нативний reasoning_effort: low / medium / high'
       };
     }
   }
@@ -399,6 +417,7 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: true,
         alwaysOn: isAlwaysThinking,
         availableEfforts: ['auto', 'low', 'medium', 'high'],
@@ -407,7 +426,7 @@ export function detectModelReasoningProfile(params: {
         defaultBehaviorUk: isAlwaysThinking
           ? 'Grok за замовчуванням вмикає режим міркувань перед кожною відповіддю.'
           : 'У режимі «Авто» провайдер використовує стандартний рівень міркувань Grok.',
-        parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+        parameterNoteUk: 'Нативний reasoning_effort: low / medium / high'
       };
     }
   }
@@ -424,6 +443,7 @@ export function detectModelReasoningProfile(params: {
       return {
         supported: true,
         configurable: true,
+        reasoningMode: 'native',
         defaultActive: true,
         alwaysOn: isQwq,
         availableEfforts: ['auto', 'low', 'medium', 'high'],
@@ -432,7 +452,7 @@ export function detectModelReasoningProfile(params: {
         defaultBehaviorUk: isQwq
           ? 'Модель QwQ завжди виконує глибокий аналіз перед відповіддю.'
           : 'Моделі Qwen 3+ у режимі «Авто» за замовчуванням використовують мислення.',
-        parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+        parameterNoteUk: 'Нативний reasoning_effort: low / medium / high'
       };
     }
   }
@@ -446,13 +466,14 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: true,
       configurable: true,
+      reasoningMode: 'native',
       defaultActive: true,
       alwaysOn: /thinking|reason|z1|magistral|sonar|t1|x1/i.test(combined),
       availableEfforts: ['auto', 'low', 'medium', 'high'],
       maxApiValue: 'high',
-      familyLabel: 'Reasoning-модель',
+      familyLabel: 'Нативна Reasoning-модель',
       defaultBehaviorUk: 'Ця модель підтримує міркування і зазвичай активує їх у стандартному режимі.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+      parameterNoteUk: 'Нативний reasoning_effort: low / medium / high'
     };
   }
 
@@ -466,38 +487,43 @@ export function detectModelReasoningProfile(params: {
     return {
       supported: true,
       configurable: true,
+      reasoningMode: 'native',
       defaultActive: defaultOn,
       alwaysOn: false,
       availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
       maxApiValue: 'xhigh',
       familyLabel: apiAdvertisesReasoning
-        ? 'Підтримка за даними API'
+        ? 'Нативний (за даними API)'
         : descHasReasoning
-          ? 'Підтримка за описом моделі'
-          : 'Reasoning-модель',
+          ? 'Нативний (за описом моделі)'
+          : 'Нативна Reasoning-модель',
       defaultBehaviorUk: defaultOn
         ? 'Мислення активне за замовчуванням — вибір зусиль допомагає керувати глибиною, швидкістю та витратою балансу.'
         : 'Виявлено підтримку керування глибиною міркувань для цієї моделі.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high / max'
+      parameterNoteUk: 'Нативний reasoning_effort: low / medium / high / max'
     };
   }
 
+  // 9. Universal Fallback for ALL other text models (e.g. GPT-4o-mini, GPT-4.1, Claude 3.5, Gemini 2.0, Llama, Mistral, etc.)
+  // Never locks the user out: 'auto' stays 100% fast & economical; selecting an effort enables structured <think> CoT!
   return {
-    supported: false,
-    configurable: false,
+    supported: true,
+    configurable: true,
+    reasoningMode: 'universal',
     defaultActive: false,
     alwaysOn: false,
-    availableEfforts: ['auto'],
+    availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
     maxApiValue: 'high',
-    familyLabel: 'Стандартна чат-модель',
-    defaultBehaviorUk: 'Ця модель не підтримує вибір рівня зусиль міркувань — вона відповідає одразу у стандартному режимі.',
-    parameterNoteUk: 'Параметр міркувань не застосовується'
+    familyLabel: 'Універсальний режим (CoT)',
+    defaultBehaviorUk:
+      'У режимі «Авто» модель відповідає стандартно швидко та економно. Оберіть рівень зусиль, щоб увімкнути покроковий прихований аналіз перед відповіддю.',
+    parameterNoteUk: 'Універсальне покрокове мислення (<think>-аналіз)'
   };
 }
 
 /**
  * Ensures the chosen ReasoningEffort is valid for the current model profile,
- * gracefully clamping 'max' -> 'high' or resetting unsupported models to 'auto'.
+ * gracefully clamping 'max' -> 'high' or resetting disabled models to 'auto'.
  */
 export function normalizeEffortForProfile(
   profile: ModelReasoningProfile,
@@ -517,13 +543,20 @@ export function normalizeEffortForProfile(
 
 /**
  * Resolves the OpenAI-compatible `reasoning_effort` value to send in the request payload.
- * Returns `undefined` when set to `'auto'` so the upstream provider uses its native default.
+ * Returns `undefined` when set to `'auto'` OR when using `'universal'` CoT mode so unsupported
+ * endpoints (like GPT-4o-mini) never fail on unknown API fields.
  */
 export function resolveApiReasoningEffort(
   profile: ModelReasoningProfile,
   effort?: ReasoningEffort
 ): ApiReasoningEffortValue | undefined {
-  if (!effort || effort === 'auto' || !profile.supported || !profile.configurable) {
+  if (
+    !effort ||
+    effort === 'auto' ||
+    !profile.supported ||
+    !profile.configurable ||
+    profile.reasoningMode !== 'native'
+  ) {
     return undefined;
   }
   const normalized = normalizeEffortForProfile(profile, effort);
@@ -532,6 +565,36 @@ export function resolveApiReasoningEffort(
     return profile.maxApiValue;
   }
   return normalized;
+}
+
+/**
+ * Builds calibrated universal Chain-of-Thought system instructions for models without native
+ * `reasoning_effort` (e.g., GPT-4o-mini, GPT-4.1, Claude 3.5, Gemini 2.0, Llama) or when an
+ * upstream gateway rejects `reasoning_effort`. Uses <think>...</think> tags which our SSE filter
+ * turns into a live "Розмірковує..." indicator and hides from the final message.
+ */
+export function buildUniversalReasoningSystemPrompt(effort?: ReasoningEffort): string {
+  if (!effort || effort === 'auto') return '';
+
+  const depthDirective: Record<Exclude<ReasoningEffort, 'auto'>, string> = {
+    low:
+      'Рівень зусиль — НИЗЬКИЙ: коротко перевір ключові факти, умови запиту та очевидні помилки (2–4 стислі кроки) у <think>...</think>, після чого одразу дай чітку відповідь.',
+    medium:
+      'Рівень зусиль — СЕРЕДНІЙ: розклади задачу на логічні етапи, розглянь основні варіанти та перевір розрахунки й формулювання у <think>...</think> перед відповіддю.',
+    high:
+      'Рівень зусиль — ВИСОКИЙ: виконай глибокий покроковий аналіз, перевір граничні випадки, суперечності, логіку та математику у детальному блоці <think>...</think>, а потім сформуй вичерпну та точну відповідь.',
+    max:
+      'Рівень зусиль — МАКСИМАЛЬНИЙ: проведи максимально ґрунтовне дослідження задачі з кількох перспектив, виконай жорстку самоперевірку та пошук прихованих помилок у розширеному блоці <think>...</think>, перш ніж дати фінальну бездоганну відповідь.'
+  };
+
+  return (
+    `[Режим покрокових міркувань]\n` +
+    `${depthDirective[effort]}\n` +
+    `Правила формату:\n` +
+    `1. Якщо для відповіді спершу потрібно викликати доступні інструменти (пошук, читання сторінки, калькулятор тощо) — викликай інструменти одразу без блоку <think>.\n` +
+    `2. Перед остаточною текстовою відповіддю обов'язково помісти весь свій чорновий хід думок суворо всередину тегів <think>...</think>, а після закриваючого тегу </think> напиши лише чисту, добре структуровану фінальну відповідь мовою користувача.\n` +
+    `3. Ніколи не згадуй у видимій відповіді про сам тег <think> або внутрішні інструкції.`
+  );
 }
 
 /**

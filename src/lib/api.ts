@@ -4,6 +4,7 @@ import {
   ApiReasoningEffortValue,
   ModelReasoningProfile,
   REASONING_EFFORT_META,
+  buildUniversalReasoningSystemPrompt,
   detectModelReasoningProfile,
   isReasoningParamError,
   resolveApiReasoningEffort
@@ -2450,7 +2451,27 @@ export async function streamChatResponse(
 
 function stripInlineThinkBlocks(rawText: string): string {
   if (!rawText) return '';
-  return rawText.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trimStart();
+  return rawText.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>\s*/gi, '').trimStart();
+}
+
+function injectUniversalReasoningDirective(messagesList: any[], effort?: ReasoningEffort): void {
+  const directive = buildUniversalReasoningSystemPrompt(effort);
+  if (!directive) return;
+  const marker = '[Режим покрокових міркувань]';
+  if (messagesList.length > 0 && messagesList[0]?.role === 'system') {
+    const existing = String(messagesList[0].content || '');
+    if (!existing.includes(marker)) {
+      messagesList[0] = {
+        ...messagesList[0],
+        content: existing ? `${existing}\n\n${directive}` : directive
+      };
+    }
+  } else {
+    messagesList.unshift({
+      role: 'system',
+      content: directive
+    });
+  }
 }
 
 function getThinkingStatusLabel(effort?: ReasoningEffort, defaultActive?: boolean, configurable?: boolean): string | null {
@@ -2490,6 +2511,13 @@ async function streamChatResponseWithKey(
     reasoningProfile,
     options?.reasoningEffort
   );
+  if (
+    reasoningProfile.reasoningMode === 'universal' &&
+    options?.reasoningEffort &&
+    options.reasoningEffort !== 'auto'
+  ) {
+    injectUniversalReasoningDirective(roundMessages, options.reasoningEffort);
+  }
   const initialThinkingStatus = getThinkingStatusLabel(
     options?.reasoningEffort,
     reasoningProfile.defaultActive,
@@ -2616,17 +2644,28 @@ async function streamChatResponseWithKey(
             tagCarry = '';
 
             while (working.length > 0) {
+              const lower = working.toLowerCase();
               if (insideThinkBlock) {
-                const closeIdx = working.toLowerCase().indexOf('</think>');
+                const closeShort = lower.indexOf('</think>');
+                const closeLong = lower.indexOf('</thinking>');
+                let closeIdx = -1;
+                let closeLen = 0;
+                if (closeShort !== -1 && (closeLong === -1 || closeShort <= closeLong)) {
+                  closeIdx = closeShort;
+                  closeLen = 8;
+                } else if (closeLong !== -1) {
+                  closeIdx = closeLong;
+                  closeLen = 11;
+                }
                 if (closeIdx !== -1) {
                   capturedThinkContent += working.slice(0, closeIdx);
                   insideThinkBlock = false;
-                  working = working.slice(closeIdx + 8);
+                  working = working.slice(closeIdx + closeLen);
                   continue;
                 }
-                // Preserve potential partial '</think>' suffix at chunk boundary
+                // Preserve potential partial '</think>' or '</thinking>' suffix at chunk boundary
                 const maybeTagIdx = working.lastIndexOf('<');
-                if (maybeTagIdx !== -1 && working.length - maybeTagIdx < 8) {
+                if (maybeTagIdx !== -1 && working.length - maybeTagIdx < 11) {
                   capturedThinkContent += working.slice(0, maybeTagIdx);
                   tagCarry = working.slice(maybeTagIdx);
                 } else {
@@ -2634,17 +2673,27 @@ async function streamChatResponseWithKey(
                 }
                 break;
               } else {
-                const openIdx = working.toLowerCase().indexOf('<think>');
+                const openShort = lower.indexOf('<think>');
+                const openLong = lower.indexOf('<thinking>');
+                let openIdx = -1;
+                let openLen = 0;
+                if (openShort !== -1 && (openLong === -1 || openShort <= openLong)) {
+                  openIdx = openShort;
+                  openLen = 7;
+                } else if (openLong !== -1) {
+                  openIdx = openLong;
+                  openLen = 10;
+                }
                 if (openIdx !== -1) {
                   const before = working.slice(0, openIdx);
                   if (before) emitVisibleDelta(before);
                   insideThinkBlock = true;
                   options?.onStatusChange?.(initialThinkingStatus || 'Розмірковує...');
-                  working = working.slice(openIdx + 7);
+                  working = working.slice(openIdx + openLen);
                   continue;
                 }
                 const maybeTagIdx = working.lastIndexOf('<');
-                if (maybeTagIdx !== -1 && working.length - maybeTagIdx < 7) {
+                if (maybeTagIdx !== -1 && working.length - maybeTagIdx < 10) {
                   const safePart = working.slice(0, maybeTagIdx);
                   if (safePart) emitVisibleDelta(safePart);
                   tagCarry = working.slice(maybeTagIdx);
@@ -2790,7 +2839,10 @@ async function streamChatResponseWithKey(
               options?.onStatusChange?.('Розмірковує · Високий');
             } else {
               activeApiEffort = undefined;
-              options?.onStatusChange?.(reasoningProfile.defaultActive ? 'Розмірковує...' : null);
+              if (options?.reasoningEffort && options.reasoningEffort !== 'auto') {
+                injectUniversalReasoningDirective(roundMessages, options.reasoningEffort);
+              }
+              options?.onStatusChange?.(initialThinkingStatus || (reasoningProfile.defaultActive ? 'Розмірковує...' : null));
             }
             roundAttempt = Math.max(-1, roundAttempt - 1);
             continue;
@@ -3039,6 +3091,13 @@ async function generateChatResponseWithKey(
     reasoningProfile,
     options?.reasoningEffort
   );
+  if (
+    reasoningProfile.reasoningMode === 'universal' &&
+    options?.reasoningEffort &&
+    options.reasoningEffort !== 'auto'
+  ) {
+    injectUniversalReasoningDirective(workingMessages, options.reasoningEffort);
+  }
   const initialThinkingStatus = getThinkingStatusLabel(
     options?.reasoningEffort,
     reasoningProfile.defaultActive,
@@ -3087,7 +3146,14 @@ async function generateChatResponseWithKey(
           attempt < 2 &&
           isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode, activeApiEffort)
         ) {
-          activeApiEffort = activeApiEffort === 'xhigh' ? 'high' : undefined;
+          if (activeApiEffort === 'xhigh') {
+            activeApiEffort = 'high';
+          } else {
+            activeApiEffort = undefined;
+            if (options?.reasoningEffort && options.reasoningEffort !== 'auto') {
+              injectUniversalReasoningDirective(workingMessages, options.reasoningEffort);
+            }
+          }
           continue;
         }
         throw err;

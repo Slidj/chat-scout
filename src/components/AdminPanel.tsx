@@ -5229,13 +5229,15 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
             </span>
             <span
               className={`text-[11px] font-medium px-2 py-0.5 rounded-md ${
-                detectedReasoningPreview.supported
+                detectedReasoningPreview.reasoningMode === 'native'
                   ? 'bg-emerald-500/12 text-emerald-300 border border-emerald-500/25'
-                  : 'bg-[#262522] text-[#8E8B83] border border-[#35332E]'
+                  : detectedReasoningPreview.reasoningMode === 'universal'
+                    ? 'bg-sky-500/12 text-sky-300 border border-sky-500/25'
+                    : 'bg-[#262522] text-[#8E8B83] border border-[#35332E]'
               }`}
             >
               {detectedReasoningPreview.supported
-                ? `Активно · ${detectedReasoningPreview.familyLabel}`
+                ? detectedReasoningPreview.familyLabel
                 : 'Без міркувань'}
             </span>
           </div>
@@ -5244,8 +5246,8 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
             {(
               [
                 { id: 'auto', label: 'Авто' },
-                { id: 'always', label: 'Завжди увімк.' },
-                { id: 'enabled', label: 'За запитом' },
+                { id: 'always', label: 'Натив. (завжди)' },
+                { id: 'enabled', label: 'Натив. (запит)' },
                 { id: 'disabled', label: 'Вимкнено' }
               ] as const
             ).map((opt) => (

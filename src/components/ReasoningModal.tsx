@@ -152,12 +152,26 @@ export function ReasoningModal({
           <div className="bg-[#252420] border border-[#36332D] rounded-2xl p-3.5 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#EDE9DF]">
-                <Zap size={14} className={profile.supported ? 'text-[#CC785C]' : 'text-[#8A8780]'} />
-                <span>Автовизначення: {profile.familyLabel}</span>
+                <Zap
+                  size={14}
+                  className={
+                    profile.reasoningMode === 'native'
+                      ? 'text-[#CC785C]'
+                      : profile.reasoningMode === 'universal'
+                        ? 'text-sky-400'
+                        : 'text-[#8A8780]'
+                  }
+                />
+                <span>{profile.familyLabel}</span>
               </span>
               {profile.supported && profile.defaultActive && (
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/25 text-emerald-300">
                   Увімкнено за замовчуванням
+                </span>
+              )}
+              {profile.reasoningMode === 'universal' && (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-sky-500/12 border border-sky-500/25 text-sky-300">
+                  Працює на всіх чат-моделях
                 </span>
               )}
             </div>
