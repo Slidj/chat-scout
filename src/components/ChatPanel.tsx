@@ -12,7 +12,7 @@ import {
   inferModelMediaType,
   ChannelGroup
 } from '../lib/api';
-import { Agent, ChatAttachment, ModelMediaType, ReasoningEffort } from '../types';
+import { Agent, ChatAttachment, ModelMediaType, ReasoningEffort, ReasoningSupportOverride } from '../types';
 import { ChatMessage } from './ChatMessage';
 import { ChatModelSelectorSheet } from './ChatModelSelectorSheet';
 import { CameraCaptureModal } from './CameraCaptureModal';
@@ -43,6 +43,8 @@ export interface ChatModelOption {
   channelGroups?: ChannelGroup[];
   shortPriceInfo?: string;
   priceInfo?: string;
+  description?: string;
+  reasoningSupport?: ReasoningSupportOverride;
   providerName?: string;
   providerColor?: string;
   providerLogoUrl?: string;
@@ -252,9 +254,11 @@ export function ChatPanel({
   const reasoningProfile = detectModelReasoningProfile({
     modelId: effectiveModel,
     modelName: effectiveModelObj?.name,
+    modelDescription: effectiveModelObj?.description,
     modelType: effectiveModelType,
     supportedEndpoints: effectiveModelObj?.supportedEndpoints,
-    supportedParameters: effectiveModelObj?.supportedParameters
+    supportedParameters: effectiveModelObj?.supportedParameters,
+    reasoningSupport: effectiveModelObj?.reasoningSupport
   });
   const effectiveReasoningEffort = normalizeEffortForProfile(reasoningProfile, reasoningEffort);
 
@@ -602,6 +606,7 @@ export function ChatPanel({
                 searchUrl: activeAgent.searchUrl,
                 channelGroup: effectiveChannelGroup,
                 reasoningEffort: effectiveReasoningEffort,
+                reasoningProfile,
                 supportedParameters: effectiveModelObj?.supportedParameters,
                 ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
                 onStatusChange: (status) => setToolStatus(status),
@@ -630,6 +635,7 @@ export function ChatPanel({
                 ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
                 ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
                 reasoningEffort: effectiveReasoningEffort,
+                reasoningProfile,
                 supportedParameters: effectiveModelObj?.supportedParameters,
                 onStatusChange: (status) => setToolStatus(status),
               }
@@ -807,6 +813,7 @@ export function ChatPanel({
                 searchUrl: activeAgent.searchUrl,
                 channelGroup: effectiveChannelGroup,
                 reasoningEffort: effectiveReasoningEffort,
+                reasoningProfile,
                 supportedParameters: effectiveModelObj?.supportedParameters,
                 ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
                 onStatusChange: (status) => setToolStatus(status),
@@ -835,6 +842,7 @@ export function ChatPanel({
                 ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
                 ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
                 reasoningEffort: effectiveReasoningEffort,
+                reasoningProfile,
                 supportedParameters: effectiveModelObj?.supportedParameters,
                 onStatusChange: (status) => setToolStatus(status),
               }

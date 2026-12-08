@@ -6,6 +6,8 @@ export type ChannelGroup = 'lower' | 'medium' | 'high';
 
 export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'max';
 
+export type ReasoningSupportOverride = 'auto' | 'always' | 'enabled' | 'disabled';
+
 export interface MediaAttachment {
   id: string;
   type: 'image' | 'video';
@@ -51,6 +53,7 @@ export interface AiModel {
   contextLength?: string;
   releaseDate?: string;
   knowledgeCutoff?: string;
+  reasoningSupport?: ReasoningSupportOverride;
   isHidden?: boolean;
 }
 

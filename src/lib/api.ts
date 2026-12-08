@@ -2,6 +2,7 @@ import { MediaAttachment, ChatAttachment, ModelMediaType, ModelModality, Channel
 import { createTinyImageThumbnail, saveTempMediaBlob } from './mediaCache';
 import {
   ApiReasoningEffortValue,
+  ModelReasoningProfile,
   REASONING_EFFORT_META,
   detectModelReasoningProfile,
   isReasoningParamError,
@@ -86,6 +87,7 @@ export interface ChatRequestOptions {
   channelGroup?: ChannelGroup | ChannelGroup[];
   attachments?: ChatAttachment[];
   reasoningEffort?: ReasoningEffort;
+  reasoningProfile?: ModelReasoningProfile;
   supportedParameters?: string[];
 }
 
@@ -2478,10 +2480,12 @@ async function streamChatResponseWithKey(
   const executedYoutubeUrls: string[] = [];
   const activeTools = getEnabledTools(options);
 
-  const reasoningProfile = detectModelReasoningProfile({
-    modelId,
-    supportedParameters: options?.supportedParameters
-  });
+  const reasoningProfile =
+    options?.reasoningProfile ||
+    detectModelReasoningProfile({
+      modelId,
+      supportedParameters: options?.supportedParameters
+    });
   let activeApiEffort: ApiReasoningEffortValue | undefined = resolveApiReasoningEffort(
     reasoningProfile,
     options?.reasoningEffort
@@ -2778,7 +2782,7 @@ async function streamChatResponseWithKey(
             activeApiEffort &&
             roundText.length === 0 &&
             reasoningDowngradeCount < 2 &&
-            isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode)
+            isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode, activeApiEffort)
           ) {
             reasoningDowngradeCount += 1;
             if (activeApiEffort === 'xhigh') {
@@ -3025,10 +3029,12 @@ async function generateChatResponseWithKey(
   const executedCalculations: string[] = [];
   const executedYoutubeUrls: string[] = [];
   const activeTools = getEnabledTools(options);
-  const reasoningProfile = detectModelReasoningProfile({
-    modelId,
-    supportedParameters: options?.supportedParameters
-  });
+  const reasoningProfile =
+    options?.reasoningProfile ||
+    detectModelReasoningProfile({
+      modelId,
+      supportedParameters: options?.supportedParameters
+    });
   let activeApiEffort: ApiReasoningEffortValue | undefined = resolveApiReasoningEffort(
     reasoningProfile,
     options?.reasoningEffort
@@ -3079,7 +3085,7 @@ async function generateChatResponseWithKey(
         if (
           activeApiEffort &&
           attempt < 2 &&
-          isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode)
+          isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode, activeApiEffort)
         ) {
           activeApiEffort = activeApiEffort === 'xhigh' ? 'high' : undefined;
           continue;

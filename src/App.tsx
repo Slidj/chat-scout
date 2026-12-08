@@ -713,6 +713,8 @@ export default function App() {
           channelGroups: amMatch?.channelGroups,
           shortPriceInfo: m.shortPriceInfo,
           priceInfo: m.priceInfo,
+          description: m.description,
+          reasoningSupport: m.reasoningSupport,
           providerName: prov?.name,
           providerColor: prov?.color,
           providerLogoUrl: prov?.logoUrl,

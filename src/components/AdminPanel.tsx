@@ -29,7 +29,8 @@ import {
   inferKnownModelInfo,
   resolveModelSpecs,
 } from '../lib/modelSpecs';
-import { Provider, AiModel, Agent, ModelMediaType, ModelModality } from '../types';
+import { detectModelReasoningProfile } from '../lib/reasoning';
+import { Provider, AiModel, Agent, ModelMediaType, ModelModality, ReasoningSupportOverride } from '../types';
 import { AppPreloader } from './AppPreloader';
 import { 
   Plus, Edit2, Edit3, Trash2, X, Upload, Check, Palette, Shield, 
@@ -39,7 +40,7 @@ import {
   UserCheck, ArrowUpRight, Copy, Ban, Unlock, ChevronLeft,
   ChevronsLeft, ChevronsRight, Info, CreditCard, Gift, Send,
   ExternalLink, FileText, Image as ImageIcon, CheckCircle, XCircle,
-  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator, Youtube
+  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator, Youtube, Brain
 } from 'lucide-react';
 import { resolveColorToHex, COLOR_PRESETS, ColorPreset, resizeImageFile, getTierClasses } from '../lib/utils';
 
@@ -4837,7 +4838,21 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
   const [knowledgeCutoff, setKnowledgeCutoff] = useState(
     model?.knowledgeCutoff ?? initialKnown.knowledgeCutoff ?? ''
   );
+  const [reasoningSupport, setReasoningSupport] = useState<ReasoningSupportOverride>(
+    model?.reasoningSupport || 'auto'
+  );
   const [isHidden, setIsHidden] = useState<boolean>(Boolean(model?.isHidden));
+
+  const matchedApiModel = (apiModels || []).find((m: Model) => m.id === apiId);
+  const detectedReasoningPreview = detectModelReasoningProfile({
+    modelId: apiId,
+    modelName: name,
+    modelDescription: desc,
+    modelType,
+    supportedEndpoints: matchedApiModel?.supportedEndpoints,
+    supportedParameters: matchedApiModel?.supportedParameters,
+    reasoningSupport
+  });
 
   const applyAutoDetect = (targetApiId: string, targetType: ModelMediaType, foundApi?: Model) => {
     const inferred = inferKnownModelInfo(targetApiId, targetType, foundApi);
@@ -5205,6 +5220,54 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
           />
         </div>
 
+        {/* Reasoning Support Override + Live Auto-Detection Preview */}
+        <div className="bg-[#1B1A17] border border-[#32302B] rounded-2xl p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9E9A92] uppercase tracking-wider">
+              <Brain size={14} className="text-[#CC785C]" />
+              <span>Зусилля міркувань</span>
+            </span>
+            <span
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-md ${
+                detectedReasoningPreview.supported
+                  ? 'bg-emerald-500/12 text-emerald-300 border border-emerald-500/25'
+                  : 'bg-[#262522] text-[#8E8B83] border border-[#35332E]'
+              }`}
+            >
+              {detectedReasoningPreview.supported
+                ? `Активно · ${detectedReasoningPreview.familyLabel}`
+                : 'Без міркувань'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'auto', label: 'Авто' },
+                { id: 'always', label: 'Завжди увімк.' },
+                { id: 'enabled', label: 'За запитом' },
+                { id: 'disabled', label: 'Вимкнено' }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={`rs-${opt.id}`}
+                type="button"
+                onClick={() => setReasoningSupport(opt.id)}
+                className={`py-2 px-2 rounded-xl border text-xs font-medium transition-all ${
+                  reasoningSupport === opt.id
+                    ? 'bg-[#CC785C]/20 border-[#CC785C] text-[#FAF8F5]'
+                    : 'bg-[#242320] border-[#35332E] text-[#9E9A92] hover:text-[#ECE8E1]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-[#8E8B83] leading-snug">
+            {detectedReasoningPreview.defaultBehaviorUk}
+          </p>
+        </div>
+
         <div className="bg-[#1B1A17] border border-[#32302B] rounded-2xl p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -5264,6 +5327,7 @@ function ModelFormModal({ model, providers, apiModels, onClose, onSave }: any) {
                 contextLength: contextLength.trim() || undefined,
                 releaseDate: releaseDate.trim() || undefined,
                 knowledgeCutoff: knowledgeCutoff.trim() || undefined,
+                reasoningSupport: reasoningSupport === 'auto' ? undefined : reasoningSupport,
                 isHidden,
               })
             } 

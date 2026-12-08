@@ -1,4 +1,4 @@
-import { ModelMediaType, ReasoningEffort } from '../types';
+import { ModelMediaType, ReasoningEffort, ReasoningSupportOverride } from '../types';
 
 export type ApiReasoningEffortValue = 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -66,12 +66,62 @@ function hasSupportedReasoningParam(supportedParameters?: string[]): boolean {
   if (!Array.isArray(supportedParameters) || supportedParameters.length === 0) return false;
   return supportedParameters.some((p) => {
     const clean = String(p || '').trim().toLowerCase();
-    return clean === 'reasoning' || clean === 'reasoning_effort' || clean === 'include_reasoning' || clean === 'thinking';
+    return (
+      clean === 'reasoning' ||
+      clean === 'reasoning_effort' ||
+      clean === 'include_reasoning' ||
+      clean === 'thinking' ||
+      clean === 'thinking_budget'
+    );
   });
 }
 
-function isExplicitNonThinkingVariant(id: string): boolean {
-  return /(^|[-_/:])(non-?thinking|nothinking|no-?think|instant|chat-only)([-_/:]|$)/i.test(id);
+function isExplicitNonThinkingVariant(text: string): boolean {
+  return /(?:^|[-_/:.\s])(non-?thinking|nothinking|no-?think|instant|chat-only)(?:[-_/:.\s]|$)/i.test(text);
+}
+
+function hasAlwaysActiveThinkingHint(descLower: string): boolean {
+  if (!descLower) return false;
+  return /(мислення завжди активне|міркування завжди активн|завжди активне|always[- ]on|always active|thinking is active by default|увімкнено за замовчуванням)/i.test(
+    descLower
+  );
+}
+
+function hasDescriptionReasoningHint(descLower: string): boolean {
+  if (!descLower) return false;
+  if (/(не підтримує міркуван|без міркуван|without thinking|no thinking|not a reasoning)/i.test(descLower)) {
+    return false;
+  }
+  return /(мислення завжди активне|рівень зусиль|зусиль міркуван|ланцюжок роздум|міркуван[няь]|adaptive thinking|extended thinking|reasoning[-_ ]?effort|thinking[-_ ]?(budget|mode|level|effort)|chain[- ]of[- ]thought|головним важелем для компромісу)/i.test(
+    descLower
+  );
+}
+
+/**
+ * Extracts a numeric major.minor version token near a family keyword.
+ * Handles formats like "claude-sonnet-5-5", "Claude Sonnet 5.5", "claude-4.6-opus", "gpt-5.4", "gemini-4-pro".
+ */
+function extractVersionNearFamily(text: string, familyRegex: RegExp): number | null {
+  if (!familyRegex.test(text)) return null;
+
+  // Check explicit major.minor or major-minor pairs next to family/subfamily keyword (ignoring 4+ digit dates like 20260901)
+  const matches = text.matchAll(
+    /(?:claude|cloude|sonnet|opus|haiku|gpt|gemini|gemma|deepseek|grok|qwen|glm|seed|v)[\s._/-]*(\d{1,2})(?!\d)(?:[._-](\d)(?!\d))?/gi
+  );
+
+  let bestVersion: number | null = null;
+  for (const m of matches) {
+    const major = Number(m[1]);
+    const minorRaw = m[2];
+    if (!Number.isFinite(major)) continue;
+    if (major >= 20) continue;
+    const minor = minorRaw !== undefined ? Number(minorRaw) : 0;
+    const ver = major + minor / 10;
+    if (bestVersion === null || ver > bestVersion) {
+      bestVersion = ver;
+    }
+  }
+  return bestVersion;
 }
 
 /**
@@ -82,14 +132,17 @@ function isExplicitNonThinkingVariant(id: string): boolean {
 export function detectModelReasoningProfile(params: {
   modelId: string;
   modelName?: string;
+  modelDescription?: string;
   modelType?: ModelMediaType;
   supportedEndpoints?: string[];
   supportedParameters?: string[];
+  reasoningSupport?: ReasoningSupportOverride;
 }): ModelReasoningProfile {
   const rawId = (params.modelId || '').trim();
   const id = rawId.toLowerCase();
   const nameLower = (params.modelName || '').trim().toLowerCase();
-  const combined = `${id} ${nameLower}`;
+  const descLower = (params.modelDescription || '').trim().toLowerCase();
+  const combined = `${id} ${nameLower}`.trim();
 
   if (!rawId || params.modelType === 'image' || params.modelType === 'video') {
     return {
@@ -102,6 +155,38 @@ export function detectModelReasoningProfile(params: {
       familyLabel: 'Медіа-модель',
       defaultBehaviorUk: 'Модель генерує зображення або відео і не використовує режим текстових міркувань.',
       parameterNoteUk: 'Керування міркуваннями недоступне'
+    };
+  }
+
+  // Explicit admin override takes absolute precedence (except for media models)
+  if (params.reasoningSupport === 'disabled') {
+    return {
+      supported: false,
+      configurable: false,
+      defaultActive: false,
+      alwaysOn: false,
+      availableEfforts: ['auto'],
+      maxApiValue: 'high',
+      familyLabel: 'Вимкнено адміністратором',
+      defaultBehaviorUk: 'Керування рівнем міркувань вимкнено в налаштуваннях цієї моделі.',
+      parameterNoteUk: 'Параметр міркувань вимкнено'
+    };
+  }
+
+  if (params.reasoningSupport === 'always' || params.reasoningSupport === 'enabled') {
+    const isAlways = params.reasoningSupport === 'always';
+    return {
+      supported: true,
+      configurable: true,
+      defaultActive: isAlways,
+      alwaysOn: false,
+      availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
+      maxApiValue: 'xhigh',
+      familyLabel: isAlways ? 'Мислення активне за замовчуванням' : 'Кероване міркування',
+      defaultBehaviorUk: isAlways
+        ? 'Мислення завжди активне у стандартному режимі; вибір зусиль регулює баланс між глибиною, часом та вартістю.'
+        : 'У режимі «Авто» модель працює стандартно, а вибір рівня активує розширені міркування.',
+      parameterNoteUk: 'Налаштовано адміністратором (автоадаптація на шлюзі)'
     };
   }
 
@@ -127,8 +212,10 @@ export function detectModelReasoningProfile(params: {
   }
 
   const apiAdvertisesReasoning = hasSupportedReasoningParam(params.supportedParameters);
+  const descAlwaysActive = hasAlwaysActiveThinkingHint(descLower);
+  const descHasReasoning = hasDescriptionReasoningHint(descLower);
 
-  if (isExplicitNonThinkingVariant(id) && !apiAdvertisesReasoning) {
+  if (isExplicitNonThinkingVariant(combined) && !apiAdvertisesReasoning && !descHasReasoning) {
     return {
       supported: false,
       configurable: false,
@@ -142,200 +229,225 @@ export function detectModelReasoningProfile(params: {
     };
   }
 
-  // 1. OpenAI GPT-5.2+ / GPT-5.3 / GPT-5.4 / o3-pro / GPT-5-pro (supports xhigh)
-  if (/(^|\/)(o3-pro|gpt-5-pro|gpt-5\.[2-9]|gpt-5\.[1-9]-codex-max)/i.test(id)) {
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: true,
-      alwaysOn: false,
-      availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
-      maxApiValue: 'xhigh',
-      familyLabel: 'OpenAI Reasoning (xhigh)',
-      defaultBehaviorUk: 'У режимі «Авто» модель самостійно регулює глибину міркувань залежно від складності запиту.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high / xhigh'
-    };
+  // 1. Anthropic Claude (3.7+, 4.x, 4.5, 4.6, 5.x, 5.5, 6.x...)
+  if (/(?:claude|cloude)/i.test(combined)) {
+    const claudeVer = extractVersionNearFamily(combined, /(?:claude|cloude)/i);
+    const hasThinkingKeyword = /thinking|reason/i.test(combined) || apiAdvertisesReasoning || descHasReasoning;
+
+    if ((claudeVer !== null && claudeVer >= 3.7) || hasThinkingKeyword) {
+      const isAdaptiveGen = (claudeVer !== null && claudeVer >= 4.5) || descHasReasoning;
+      const isAlwaysOnDefault =
+        (claudeVer !== null && claudeVer >= 4.6) ||
+        /thinking/i.test(combined) ||
+        descAlwaysActive;
+
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: isAlwaysOnDefault,
+        alwaysOn: false,
+        availableEfforts: isAdaptiveGen
+          ? ['auto', 'low', 'medium', 'high', 'max']
+          : ['auto', 'low', 'medium', 'high'],
+        maxApiValue: isAdaptiveGen ? 'xhigh' : 'high',
+        familyLabel: isAdaptiveGen ? 'Anthropic Adaptive Thinking' : 'Anthropic Extended Thinking',
+        defaultBehaviorUk: isAlwaysOnDefault
+          ? 'Мислення активне за замовчуванням — рівень зусиль дозволяє збалансувати глибину аналізу, затримку та вартість.'
+          : 'У режимі «Авто» модель відповідає швидко, а при виборі рівня вмикає розширені міркування.',
+        parameterNoteUk: isAdaptiveGen
+          ? 'Підтримує зусилля міркувань (low / medium / high / max)'
+          : 'Підтримує Extended Thinking (low / medium / high)'
+      };
+    }
   }
 
-  // 2. OpenAI GPT-5 / GPT-5.1 / GPT-5-mini / GPT-5-nano
-  if (/(^|\/)gpt-5/i.test(id)) {
+  // 2. OpenAI GPT-5+, GPT-6+, gpt-oss, o1/o3/o4/o5 series
+  if (/(?:^|[/._\-\s])gpt[-_.\s]*([5-9]|\d{2})/i.test(combined) || /(?:^|[/._\-\s])gpt[-_.\s]*oss/i.test(combined)) {
+    const gptVer = extractVersionNearFamily(combined, /gpt/i);
+    const supportsXhigh =
+      /(o3-pro|gpt-5-pro|codex-max)/i.test(combined) || (gptVer !== null && gptVer >= 5.2);
+    const isOss = /gpt[-_.\s]*oss/i.test(combined);
+
     return {
       supported: true,
       configurable: true,
       defaultActive: true,
-      alwaysOn: false,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: 'OpenAI GPT-5',
+      alwaysOn: isOss,
+      availableEfforts: supportsXhigh ? ['auto', 'low', 'medium', 'high', 'max'] : ['auto', 'low', 'medium', 'high'],
+      maxApiValue: supportsXhigh ? 'xhigh' : 'high',
+      familyLabel: supportsXhigh
+        ? 'OpenAI Reasoning (xhigh)'
+        : isOss
+          ? 'OpenAI gpt-oss Reasoning'
+          : 'OpenAI GPT-5+',
       defaultBehaviorUk: 'У режимі «Авто» міркування увімкнені за замовчуванням із динамічною глибиною.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+      parameterNoteUk: supportsXhigh
+        ? 'Підтримує reasoning_effort: low / medium / high / xhigh'
+        : 'Підтримує reasoning_effort: low / medium / high'
     };
   }
 
-  // 3. OpenAI o1 / o3 / o4 reasoning series
-  if (/(^|\/)(o1|o3|o4)([-/]|$)/i.test(id)) {
-    const isFixedMini = /o1-preview|o1-mini/i.test(id);
+  if (/(?:^|[/._\-\s])o[1345](?:$|[/._\-\s:])/i.test(combined)) {
+    const isFixedMini = /o1-preview|o1-mini/i.test(combined);
+    const isO3Pro = /o3-pro/i.test(combined);
     return {
       supported: true,
       configurable: !isFixedMini || apiAdvertisesReasoning,
       defaultActive: true,
       alwaysOn: true,
-      availableEfforts: isFixedMini && !apiAdvertisesReasoning ? ['auto'] : ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
+      availableEfforts:
+        isFixedMini && !apiAdvertisesReasoning
+          ? ['auto']
+          : isO3Pro
+            ? ['auto', 'low', 'medium', 'high', 'max']
+            : ['auto', 'low', 'medium', 'high'],
+      maxApiValue: isO3Pro ? 'xhigh' : 'high',
       familyLabel: 'OpenAI o-серія',
       defaultBehaviorUk: 'Ця модель завжди міркує перед відповіддю (стандартно використовує середній рівень зусиль).',
-      parameterNoteUk: isFixedMini && !apiAdvertisesReasoning
-        ? 'Фіксований режим міркувань провайдера'
-        : 'Підтримує reasoning_effort: low / medium / high'
+      parameterNoteUk:
+        isFixedMini && !apiAdvertisesReasoning
+          ? 'Фіксований режим міркувань провайдера'
+          : isO3Pro
+            ? 'Підтримує reasoning_effort: low / medium / high / xhigh'
+            : 'Підтримує reasoning_effort: low / medium / high'
     };
   }
 
-  // 4. Google Gemini 2.5 Pro / Gemini 3 Pro & 3.1 Pro (always-on thinking + full levels including max)
-  if (/gemini[-_]?(2\.5|3(?:\.\d+)?)[-_]?pro/i.test(id)) {
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: true,
-      alwaysOn: true,
-      availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
-      maxApiValue: 'high',
-      familyLabel: 'Google Gemini Thinking Pro',
-      defaultBehaviorUk: 'У режимі «Авто» провайдер Google залишає міркування увімкненими з динамічним бюджетом токенів.',
-      parameterNoteUk: 'Підтримує reasoning_effort (адаптується до thinking бюджету)'
-    };
+  // 3. Google Gemini (2.5, 3.x, 4.x, 5.x, -thinking, -latest) & Gemma (4.x+)
+  if (/gemini/i.test(combined)) {
+    const gemVer = extractVersionNearFamily(combined, /gemini/i);
+    const isModernGemini =
+      (gemVer !== null && gemVer >= 2.5) ||
+      /gemini[^/]*(?:thinking|pro-latest|flash-latest|hydrogen|ultra)/i.test(combined);
+
+    if (isModernGemini) {
+      const isProAlways = /pro/i.test(combined) && (gemVer === null || gemVer < 3);
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: true,
+        alwaysOn: isProAlways,
+        availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
+        maxApiValue: 'high',
+        familyLabel: /pro/i.test(combined) ? 'Google Gemini Thinking Pro' : 'Google Gemini Thinking',
+        defaultBehaviorUk:
+          'У режимі «Авто» провайдер Google утримує міркування активними з динамічним бюджетом токенів.',
+        parameterNoteUk: 'Підтримує reasoning_effort (адаптується до thinking бюджету)'
+      };
+    }
   }
 
-  // 5. Google Gemini 2.5 Flash / Gemini 3 Flash / Gemma 4 / explicit Gemini Thinking models
+  if (/gemma/i.test(combined)) {
+    const gemmaVer = extractVersionNearFamily(combined, /gemma/i);
+    if ((gemmaVer !== null && gemmaVer >= 4) || /thinking|reasoning/i.test(combined)) {
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: true,
+        alwaysOn: false,
+        availableEfforts: ['auto', 'low', 'medium', 'high'],
+        maxApiValue: 'high',
+        familyLabel: 'Google Gemma Thinking',
+        defaultBehaviorUk: 'Gemma підтримує внутрішнє обмірковування; у режимі «Авто» сама регулює глибину.',
+        parameterNoteUk: 'Керування через reasoning_effort (автоматична адаптація на шлюзі)'
+      };
+    }
+  }
+
+  // 4. DeepSeek (R1, R2, Reasoner, V3.1+, V4+)
+  if (/deepseek/i.test(combined)) {
+    if (/(?:r1|r2|reasoner)/i.test(combined)) {
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: true,
+        alwaysOn: true,
+        availableEfforts: ['auto', 'low', 'medium', 'high'],
+        maxApiValue: 'high',
+        familyLabel: 'DeepSeek Reasoner',
+        defaultBehaviorUk: 'Модель DeepSeek R1/R2/Reasoner завжди виконує логічне обмірковування за замовчуванням.',
+        parameterNoteUk: 'Передає reasoning_effort (якщо канал підтримує, інакше працює стандартний режим)'
+      };
+    }
+    const dsVer = extractVersionNearFamily(combined, /deepseek|v/i);
+    if ((dsVer !== null && dsVer >= 3.1) || /terminus|thinking/i.test(combined)) {
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: (dsVer !== null && dsVer >= 4.0) || descAlwaysActive,
+        alwaysOn: false,
+        availableEfforts: ['auto', 'low', 'medium', 'high'],
+        maxApiValue: 'high',
+        familyLabel: 'DeepSeek Hybrid Thinking',
+        defaultBehaviorUk:
+          dsVer !== null && dsVer >= 4.0
+            ? 'Модель підтримує глибоке міркування та регулювання зусиль.'
+            : 'У режимі «Авто» модель відповідає без тривалих роздумів, а при виборі рівня активує thinking.',
+        parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+      };
+    }
+  }
+
+  // 5. xAI Grok (3 Mini, 4.x, 5.x, Grok Code / Thinking)
+  if (/grok/i.test(combined)) {
+    const grokVer = extractVersionNearFamily(combined, /grok/i);
+    if (
+      /grok[-_.\s]*3[-_.\s]*mini|thinking|reasoning|grok[-_.\s]*code/i.test(combined) ||
+      (grokVer !== null && grokVer >= 4)
+    ) {
+      const isAlwaysThinking = (grokVer !== null && grokVer >= 4) && !/non[-_ ]?reasoning/i.test(combined);
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: true,
+        alwaysOn: isAlwaysThinking,
+        availableEfforts: ['auto', 'low', 'medium', 'high'],
+        maxApiValue: 'high',
+        familyLabel: 'xAI Grok Reasoning',
+        defaultBehaviorUk: isAlwaysThinking
+          ? 'Grok за замовчуванням вмикає режим міркувань перед кожною відповіддю.'
+          : 'У режимі «Авто» провайдер використовує стандартний рівень міркувань Grok.',
+        parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+      };
+    }
+  }
+
+  // 6. Alibaba Qwen (QwQ, Qwen 3, 3.5, 4+, thinking variants)
+  if (/(?:^|[/._\-\s])qwq(?:$|[/._\-\s:])/i.test(combined) || /qwen/i.test(combined)) {
+    const isQwq = /qwq/i.test(combined);
+    const qwenVer = extractVersionNearFamily(combined, /qwen/i);
+    if (
+      isQwq ||
+      (qwenVer !== null && qwenVer >= 3) ||
+      /thinking|reason/i.test(combined)
+    ) {
+      return {
+        supported: true,
+        configurable: true,
+        defaultActive: true,
+        alwaysOn: isQwq,
+        availableEfforts: ['auto', 'low', 'medium', 'high'],
+        maxApiValue: 'high',
+        familyLabel: isQwq ? 'Qwen QwQ Reasoning' : 'Qwen Hybrid Thinking',
+        defaultBehaviorUk: isQwq
+          ? 'Модель QwQ завжди виконує глибокий аналіз перед відповіддю.'
+          : 'Моделі Qwen 3+ у режимі «Авто» за замовчуванням використовують мислення.',
+        parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+      };
+    }
+  }
+
+  // 7. Moonshot Kimi / Zhipu GLM / MiniMax / Seed / Magistral / Perplexity Sonar / Nemotron / ERNIE / Hunyuan / Phi-4 / Step / MiMo / Cogito
   if (
-    /gemini[-_]?(2\.5|3(?:\.\d+)?)[-_]?(flash|lite)/i.test(id) ||
-    /gemini[^/]*thinking/i.test(id) ||
-    /(^|\/)gemma[-_]?4/i.test(combined)
-  ) {
-    const isGemma4 = /gemma[-_]?4/i.test(combined);
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: true,
-      alwaysOn: false,
-      availableEfforts: isGemma4 ? ['auto', 'low', 'medium', 'high'] : ['auto', 'low', 'medium', 'high', 'max'],
-      maxApiValue: 'high',
-      familyLabel: isGemma4 ? 'Google Gemma 4 Thinking' : 'Google Gemini Thinking',
-      defaultBehaviorUk: isGemma4
-        ? 'Gemma 4 підтримує внутрішнє обмірковування; у режимі «Авто» модель сама вирішує, коли думати глибше.'
-        : 'У режимі «Авто» провайдер динамічно підключає міркування для складних задач.',
-      parameterNoteUk: 'Керування через reasoning_effort (автоматична адаптація на шлюзі)'
-    };
-  }
-
-  // 6. Anthropic Claude Opus 4.5 / 4.6 (supports max effort) & Claude 3.7 / 4 / 4.5 series
-  if (/claude[-_]?(opus[-_]?4[-_.]?[56]|4[-_.]?[56][-_]?opus)/i.test(id)) {
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: false,
-      alwaysOn: false,
-      availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
-      maxApiValue: 'high',
-      familyLabel: 'Anthropic Extended Thinking',
-      defaultBehaviorUk: 'У режимі «Авто» модель відповідає стандартно швидко (Extended Thinking вимкнено за замовчуванням).',
-      parameterNoteUk: 'Підтримує Extended Thinking через reasoning_effort'
-    };
-  }
-
-  if (
-    /claude[-_]?(3[-_.]?7|4(?:[-_.]?\d)?|sonnet[-_]?4|opus[-_]?4|haiku[-_]?4[-_.]?5)/i.test(id) ||
-    /claude[^/]*thinking/i.test(id)
-  ) {
-    const thinkingInName = /thinking/i.test(id);
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: thinkingInName,
-      alwaysOn: thinkingInName,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: 'Anthropic Extended Thinking',
-      defaultBehaviorUk: thinkingInName
-        ? 'Ця версія Claude завжди вмикає розширене міркування перед відповіддю.'
-        : 'У режимі «Авто» модель працює у швидкому стандартному режимі без витрати токенів на роздуми.',
-      parameterNoteUk: 'Підтримує Extended Thinking через reasoning_effort: low / medium / high'
-    };
-  }
-
-  // 7. DeepSeek Reasoner / R1 & Hybrid DeepSeek V3.1 / V3.2
-  if (/deepseek[-_]?(r1|reasoner)/i.test(id)) {
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: true,
-      alwaysOn: true,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: 'DeepSeek Reasoner',
-      defaultBehaviorUk: 'Модель DeepSeek R1/Reasoner завжди виконує логічне обмірковування за замовчуванням.',
-      parameterNoteUk: 'Передає reasoning_effort (якщо канал підтримує, інакше працює стандартний R1)'
-    };
-  }
-
-  if (/deepseek[-_]?v?3\.[1-9]/i.test(id)) {
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: false,
-      alwaysOn: false,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: 'DeepSeek Hybrid Thinking',
-      defaultBehaviorUk: 'У режимі «Авто» модель відповідає без тривалих роздумів, а при виборі рівня активує thinking.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
-    };
-  }
-
-  // 8. xAI Grok Reasoning (Grok 3 Mini / Grok 4 / Grok Thinking)
-  if (/grok[-_]?(3[-_]?mini|4)|grok[^/]*thinking/i.test(id)) {
-    const isAlwaysThinking = /grok[-_]?4/i.test(id);
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: true,
-      alwaysOn: isAlwaysThinking,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: 'xAI Grok Reasoning',
-      defaultBehaviorUk: isAlwaysThinking
-        ? 'Grok 4 за замовчуванням вмикає режим міркувань перед кожною відповіддю.'
-        : 'У режимі «Авто» провайдер використовує стандартний рівень міркувань Grok.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
-    };
-  }
-
-  // 9. Alibaba Qwen3 / QwQ
-  if (/(^|\/)(qwq|qwen[-_]?3)/i.test(id)) {
-    const isQwq = /qwq/i.test(id);
-    return {
-      supported: true,
-      configurable: true,
-      defaultActive: true,
-      alwaysOn: isQwq,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: isQwq ? 'Qwen QwQ Reasoning' : 'Qwen 3 Hybrid Thinking',
-      defaultBehaviorUk: isQwq
-        ? 'Модель QwQ завжди виконує глибокий аналіз перед відповіддю.'
-        : 'Моделі Qwen 3 у режимі «Авто» за замовчуванням використовують мислення.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
-    };
-  }
-
-  // 10. Moonshot Kimi / Zhipu GLM / MiniMax / Seed / Generic -thinking / -reasoner models
-  if (
-    /kimi[-_]?k2(\.5|[-_]?thinking)|glm[-_]?(4\.[5-9]|5|z1)|minimax[-_]?m2|seed[-_]?1\.[56]|[-_](thinking|reasoner|r1)([-_]|$)/i.test(id)
+    /kimi[-_.\s]*k[2-9]|glm[-_.\s]*(?:4\.[5-9]|[5-9]|z1)|minimax[-_.\s]*m[1-9]|seed[-_.\s]*(?:1\.[5-9]|[2-9])|magistral|sonar[-_.\s]*(?:reasoning|deep[-_.\s]*research)|nemotron|ernie[-_.\s]*(?:x1|[5-9])|hunyuan[-_.\s]*t1|step[-_.\s]*(?:r1|[3-9])|phi[-_.\s]*4[-_.\s]*(?:mini[-_.\s]*)?reasoning|mimo|cogito/i.test(
+      combined
+    )
   ) {
     return {
       supported: true,
       configurable: true,
       defaultActive: true,
-      alwaysOn: /thinking|reasoner|z1/i.test(id),
+      alwaysOn: /thinking|reason|z1|magistral|sonar|t1|x1/i.test(combined),
       availableEfforts: ['auto', 'low', 'medium', 'high'],
       maxApiValue: 'high',
       familyLabel: 'Reasoning-модель',
@@ -344,18 +456,29 @@ export function detectModelReasoningProfile(params: {
     };
   }
 
-  // 11. Upstream /v1/models explicitly advertises reasoning parameter support
-  if (apiAdvertisesReasoning) {
+  // 8. Generic model ID/name keywords, API supported_parameters, or catalog description hints
+  if (
+    /(?:^|[/._\-\s])(thinking|reasoner|reasoning|deep[-_ ]?research)(?:$|[/._\-\s:])/i.test(combined) ||
+    apiAdvertisesReasoning ||
+    descHasReasoning
+  ) {
+    const defaultOn = descAlwaysActive || /thinking|reasoner/i.test(combined);
     return {
       supported: true,
       configurable: true,
-      defaultActive: false,
+      defaultActive: defaultOn,
       alwaysOn: false,
-      availableEfforts: ['auto', 'low', 'medium', 'high'],
-      maxApiValue: 'high',
-      familyLabel: 'Підтримка за даними API',
-      defaultBehaviorUk: 'API сервера підтвердив підтримку керування глибиною міркувань для цієї моделі.',
-      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high'
+      availableEfforts: ['auto', 'low', 'medium', 'high', 'max'],
+      maxApiValue: 'xhigh',
+      familyLabel: apiAdvertisesReasoning
+        ? 'Підтримка за даними API'
+        : descHasReasoning
+          ? 'Підтримка за описом моделі'
+          : 'Reasoning-модель',
+      defaultBehaviorUk: defaultOn
+        ? 'Мислення активне за замовчуванням — вибір зусиль допомагає керувати глибиною, швидкістю та витратою балансу.'
+        : 'Виявлено підтримку керування глибиною міркувань для цієї моделі.',
+      parameterNoteUk: 'Підтримує reasoning_effort: low / medium / high / max'
     };
   }
 
@@ -415,13 +538,22 @@ export function resolveApiReasoningEffort(
  * Detects whether a 400/422 API error indicates the upstream channel rejected `reasoning_effort`
  * (e.g., unsupported parameter/field/value) so we can downgrade or omit it cleanly instead of failing.
  */
-export function isReasoningParamError(rawError: any, statusCode?: number): boolean {
+export function isReasoningParamError(
+  rawError: any,
+  statusCode?: number,
+  sentEffort?: ApiReasoningEffortValue
+): boolean {
   if (statusCode !== undefined && statusCode !== 400 && statusCode !== 422) {
     return false;
   }
   const str = typeof rawError === 'string' ? rawError : JSON.stringify(rawError || '');
-  const mentionsReasoning = /(reasoning_effort|reasoning|thinking_budget|thinking|effort)/i.test(str);
+  if (sentEffort === 'xhigh' && /xhigh/i.test(str)) {
+    return true;
+  }
+  const mentionsReasoning = /(reasoning_effort|reasoning|thinking_budget|thinking|effort|xhigh)/i.test(str);
   const mentionsParamRejection =
-    /(unsupported|unknown|unrecognized|invalid|not allowed|not supported|extra inputs|unexpected keyword|invalid_request_error)/i.test(str);
+    /(unsupported|unknown|unrecognized|invalid|not allowed|not supported|extra inputs|unexpected keyword|invalid_request_error|enum|one of)/i.test(
+      str
+    );
   return mentionsReasoning && mentionsParamRejection;
 }

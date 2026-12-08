@@ -26,6 +26,7 @@
         "contextLength": { "type": "string", "required": false },
         "releaseDate": { "type": "string", "required": false },
         "knowledgeCutoff": { "type": "string", "required": false },
+        "reasoningSupport": { "type": "string", "required": false },
         "isHidden": { "type": "boolean", "required": false }
       }
     },
