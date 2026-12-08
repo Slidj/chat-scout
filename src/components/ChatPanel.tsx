@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { 
   ArrowUp, Sparkles, X, ChevronDown, Plus, Mic, MicOff, ArrowLeft, ArrowDown,
-  Camera, Image as ImageIcon, FileText, FolderPlus, Globe, Paperclip, Clock,
+  Camera, Image as ImageIcon, FileText, Brain, Globe, Paperclip, Clock,
   Square, History, Trash2, MessageSquare, Mail, Bot, Film, Loader2, AlertCircle
 } from 'lucide-react';
 import {
@@ -12,10 +12,16 @@ import {
   inferModelMediaType,
   ChannelGroup
 } from '../lib/api';
-import { Agent, ChatAttachment, ModelMediaType } from '../types';
+import { Agent, ChatAttachment, ModelMediaType, ReasoningEffort } from '../types';
 import { ChatMessage } from './ChatMessage';
 import { ChatModelSelectorSheet } from './ChatModelSelectorSheet';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { ReasoningModal } from './ReasoningModal';
+import {
+  detectModelReasoningProfile,
+  normalizeEffortForProfile,
+  REASONING_EFFORT_META
+} from '../lib/reasoning';
 import { processUploadedFile, formatFileSize } from '../lib/attachments';
 import { resolveColorToHex } from '../lib/utils';
 import { cleanupExpiredMediaCache } from '../lib/mediaCache';
@@ -32,6 +38,7 @@ export interface ChatModelOption {
   tier?: string;
   modelType?: ModelMediaType;
   supportedEndpoints?: string[];
+  supportedParameters?: string[];
   channelGroup?: ChannelGroup;
   channelGroups?: ChannelGroup[];
   shortPriceInfo?: string;
@@ -136,9 +143,26 @@ export function ChatPanel({
   const lastStreamPaintRef = useRef<number>(0);
   const isStreamingActiveRef = useRef<boolean>(false);
 
-  // Toggles for "Add to chat" sheet
+  // Toggles for "Add to chat" sheet & Reasoning effort preference
   const [webSearchEnabled, setWebSearchEnabled] = useState(true);
   const [memoryEnabled, setMemoryEnabled] = useState(true);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
+    try {
+      const saved = localStorage.getItem('chat_reasoning_effort');
+      if (saved === 'low' || saved === 'medium' || saved === 'high' || saved === 'max' || saved === 'auto') {
+        return saved;
+      }
+    } catch {}
+    return 'auto';
+  });
+  const [isReasoningModalOpen, setIsReasoningModalOpen] = useState(false);
+
+  const handleChangeReasoningEffort = (nextEffort: ReasoningEffort) => {
+    setReasoningEffort(nextEffort);
+    try {
+      localStorage.setItem('chat_reasoning_effort', nextEffort);
+    } catch {}
+  };
 
   // Composer focus & voice dictation state
   const [isComposerFocused, setIsComposerFocused] = useState(false);
@@ -225,6 +249,14 @@ export function ChatPanel({
     effectiveModelObj?.modelType,
     effectiveModelObj?.supportedEndpoints
   );
+  const reasoningProfile = detectModelReasoningProfile({
+    modelId: effectiveModel,
+    modelName: effectiveModelObj?.name,
+    modelType: effectiveModelType,
+    supportedEndpoints: effectiveModelObj?.supportedEndpoints,
+    supportedParameters: effectiveModelObj?.supportedParameters
+  });
+  const effectiveReasoningEffort = normalizeEffortForProfile(reasoningProfile, reasoningEffort);
 
   const persistChat = (msgs: Message[], customTitle?: string) => {
     if (msgs.length === 0) return;
@@ -569,6 +601,8 @@ export function ChatPanel({
                 youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
                 channelGroup: effectiveChannelGroup,
+                reasoningEffort: effectiveReasoningEffort,
+                supportedParameters: effectiveModelObj?.supportedParameters,
                 ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -592,12 +626,13 @@ export function ChatPanel({
                   setMessages(prev => prev.map(m => m.id === newModelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
-            : (effectiveChannelGroup || attachmentsToSend.length > 0)
-              ? {
-                  ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
-                  ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
-                }
-              : undefined
+            : {
+                ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
+                ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+                reasoningEffort: effectiveReasoningEffort,
+                supportedParameters: effectiveModelObj?.supportedParameters,
+                onStatusChange: (status) => setToolStatus(status),
+              }
         );
 
         isStreamingActiveRef.current = false;
@@ -771,6 +806,8 @@ export function ChatPanel({
                 youtubeReaderEnabled: !!activeAgent.youtubeReaderEnabled,
                 searchUrl: activeAgent.searchUrl,
                 channelGroup: effectiveChannelGroup,
+                reasoningEffort: effectiveReasoningEffort,
+                supportedParameters: effectiveModelObj?.supportedParameters,
                 ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
                 onStatusChange: (status) => setToolStatus(status),
                 onSearchQueries: (queries) => {
@@ -794,12 +831,13 @@ export function ChatPanel({
                   setMessages(prev => prev.map(m => m.id === modelId ? { ...m, youtubeUrls: urls } : m));
                 }
               }
-            : (effectiveChannelGroup || lastUserMessage.attachments?.length)
-              ? {
-                  ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
-                  ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
-                }
-              : undefined
+            : {
+                ...(effectiveChannelGroup ? { channelGroup: effectiveChannelGroup } : {}),
+                ...(lastUserMessage.attachments?.length ? { attachments: lastUserMessage.attachments } : {}),
+                reasoningEffort: effectiveReasoningEffort,
+                supportedParameters: effectiveModelObj?.supportedParameters,
+                onStatusChange: (status) => setToolStatus(status),
+              }
         );
 
         isStreamingActiveRef.current = false;
@@ -1478,11 +1516,17 @@ export function ChatPanel({
                   tabIndex={isComposerExpanded ? -1 : 0}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setIsAddSheetOpen(true)}
-                  className="w-10 h-10 rounded-full bg-[#2B2926] hover:bg-[#363430] text-[#ECE8E1] flex items-center justify-center transition-colors active:scale-95"
+                  className="relative w-10 h-10 rounded-full bg-[#2B2926] hover:bg-[#363430] text-[#ECE8E1] flex items-center justify-center transition-colors active:scale-95"
                   title="Додати до чату"
                   aria-label="Додати до чату"
                 >
                   <Plus size={19} />
+                  {effectiveReasoningEffort !== 'auto' && (
+                    <span
+                      className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#CC785C] ring-2 ring-[#2B2926]"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               </div>
 
@@ -1589,7 +1633,7 @@ export function ChatPanel({
             >
               <div className="min-h-0 overflow-hidden">
                 <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     {/* Expanded '+' Action Sheet Trigger */}
                     <button
                       type="button"
@@ -1603,6 +1647,45 @@ export function ChatPanel({
                       <Plus size={19} />
                     </button>
 
+                    {/* Reasoning Effort Badge next to '+' (visible whenever model/agent supports reasoning) */}
+                    {reasoningProfile.supported && (
+                      <button
+                        type="button"
+                        tabIndex={isComposerExpanded ? 0 : -1}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setIsReasoningModalOpen(true)}
+                        className={`h-10 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium transition-all active:scale-95 shrink-0 border ${
+                          effectiveReasoningEffort !== 'auto'
+                            ? 'px-3 bg-[#CC785C]/18 hover:bg-[#CC785C]/25 border-[#CC785C]/65 text-[#F4C7B6]'
+                            : reasoningProfile.defaultActive
+                              ? activeAgent
+                                ? 'px-3 bg-[#2E2C29] hover:bg-[#3A3733] border-[#49443B] text-[#E6E1D6]'
+                                : 'px-2.5 bg-[#2E2C29] hover:bg-[#3A3733] border-[#49443B] text-[#E6E1D6]'
+                              : activeAgent
+                                ? 'px-3 bg-[#2E2C29] hover:bg-[#3A3733] border-[#3E3B35] text-[#B8B4AA] hover:text-[#EDE9DF]'
+                                : 'w-10 justify-center bg-[#2E2C29] hover:bg-[#3A3733] border-[#3E3B35] text-[#9E9A92] hover:text-[#EDE9DF]'
+                        }`}
+                        title={`Міркування: ${REASONING_EFFORT_META[effectiveReasoningEffort].label}`}
+                        aria-label={`Рівень міркувань: ${REASONING_EFFORT_META[effectiveReasoningEffort].label}`}
+                      >
+                        <Brain
+                          size={15}
+                          className={
+                            effectiveReasoningEffort !== 'auto' || reasoningProfile.defaultActive
+                              ? 'text-[#CC785C] shrink-0'
+                              : 'shrink-0'
+                          }
+                        />
+                        {effectiveReasoningEffort !== 'auto' ? (
+                          <span className="whitespace-nowrap">
+                            {REASONING_EFFORT_META[effectiveReasoningEffort].shortLabel}
+                          </span>
+                        ) : (activeAgent || reasoningProfile.defaultActive) ? (
+                          <span className="whitespace-nowrap">Авто</span>
+                        ) : null}
+                      </button>
+                    )}
+
                     {/* Model Selector Pill (opens mobile-first bottom sheet; agents use their built-in model) */}
                     {!activeAgent && (
                       <div className="relative min-w-0">
@@ -1611,7 +1694,7 @@ export function ChatPanel({
                           tabIndex={isComposerExpanded ? 0 : -1}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => setIsDropdownOpen(true)}
-                          className="h-10 bg-[#2E2C29] hover:bg-[#3A3733] border border-[#3E3B35] text-[#EDE9DF] rounded-full px-3.5 text-[13px] font-medium flex items-center gap-1.5 transition-colors max-w-full"
+                          className="h-10 bg-[#2E2C29] hover:bg-[#3A3733] border border-[#3E3B35] text-[#EDE9DF] rounded-full px-3 text-[13px] font-medium flex items-center gap-1.5 transition-colors max-w-full"
                         >
                           {activeModelObj?.providerLogoUrl ? (
                             <div
@@ -1621,7 +1704,7 @@ export function ChatPanel({
                               <img src={activeModelObj.providerLogoUrl} alt="" className="w-full h-full object-contain p-0.5" />
                             </div>
                           ) : null}
-                          <span className="truncate max-w-[135px] sm:max-w-[190px]">
+                          <span className="truncate max-w-[118px] sm:max-w-[180px]">
                             {activeModelObj ? activeModelObj.name : (selectedModel || 'Оберіть модель')}
                           </span>
                           <ChevronDown
@@ -1794,19 +1877,48 @@ export function ChatPanel({
             {/* List Options with Toggles & Chevrons */}
             <div className="bg-[#242320] border border-[#35332F] rounded-2xl divide-y divide-[#33312D] overflow-hidden text-sm">
               
-              {/* Add to project */}
-              <div className="flex items-center justify-between p-3.5 hover:bg-[#2A2925] transition-colors cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-[#302E2B] flex items-center justify-center text-[#EDE9DF]">
-                    <FolderPlus size={16} />
+              {/* Міркування (Reasoning Effort selector) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddSheetOpen(false);
+                  window.setTimeout(() => setIsReasoningModalOpen(true), 120);
+                }}
+                className="w-full flex items-center justify-between p-3.5 hover:bg-[#2A2925] active:bg-[#312F2A] transition-colors cursor-pointer text-left"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      reasoningProfile.supported && (effectiveReasoningEffort !== 'auto' || reasoningProfile.defaultActive)
+                        ? 'bg-[#CC785C]/20 text-[#CC785C]'
+                        : 'bg-[#302E2B] text-[#EDE9DF]'
+                    }`}
+                  >
+                    <Brain size={16} />
                   </div>
-                  <div>
-                    <div className="font-medium text-[#EDE9DF]">Add to project</div>
-                    <div className="text-xs text-[#8A8780]">None</div>
+                  <div className="min-w-0">
+                    <div className="font-medium text-[#EDE9DF]">Міркування</div>
+                    <div
+                      className={`text-xs truncate ${
+                        !reasoningProfile.supported
+                          ? 'text-[#7E7B74]'
+                          : effectiveReasoningEffort !== 'auto'
+                            ? 'text-[#E8A58F] font-medium'
+                            : 'text-[#8A8780]'
+                      }`}
+                    >
+                      {!reasoningProfile.supported
+                        ? 'Не підтримується цією моделлю'
+                        : effectiveReasoningEffort !== 'auto'
+                          ? REASONING_EFFORT_META[effectiveReasoningEffort].label
+                          : reasoningProfile.defaultActive
+                            ? 'Авто (увімкнено провайдером)'
+                            : 'Авто (стандартний)'}
+                    </div>
                   </div>
                 </div>
-                <span className="text-[#8A8780] text-sm">›</span>
-              </div>
+                <span className="text-[#8A8780] text-sm shrink-0">›</span>
+              </button>
 
               {/* Web search toggle */}
               <div className="flex items-center justify-between p-3.5">
@@ -1880,6 +1992,17 @@ export function ChatPanel({
         }}
         onFallbackPhotos={() => photosInputRef.current?.click()}
         onFallbackFiles={() => filesInputRef.current?.click()}
+      />
+
+      {/* Reasoning Effort Modal (auto-detects model capability, warns on token cost & wait time) */}
+      <ReasoningModal
+        isOpen={isReasoningModalOpen}
+        onClose={() => setIsReasoningModalOpen(false)}
+        modelName={activeAgent ? activeAgent.name : (effectiveModelObj?.name || effectiveModel || 'Модель')}
+        isAgent={Boolean(activeAgent)}
+        profile={reasoningProfile}
+        value={effectiveReasoningEffort}
+        onChange={handleChangeReasoningEffort}
       />
 
       {/* History Slide-over Drawer with smooth transition */}

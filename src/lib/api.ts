@@ -1,5 +1,12 @@
-import { MediaAttachment, ChatAttachment, ModelMediaType, ModelModality, ChannelGroup } from '../types';
+import { MediaAttachment, ChatAttachment, ModelMediaType, ModelModality, ChannelGroup, ReasoningEffort } from '../types';
 import { createTinyImageThumbnail, saveTempMediaBlob } from './mediaCache';
+import {
+  ApiReasoningEffortValue,
+  REASONING_EFFORT_META,
+  detectModelReasoningProfile,
+  isReasoningParamError,
+  resolveApiReasoningEffort
+} from './reasoning';
 
 export type { ChannelGroup };
 
@@ -54,6 +61,7 @@ export interface Model {
   name: string;
   modelType?: ModelMediaType;
   supportedEndpoints?: string[];
+  supportedParameters?: string[];
   contextLength?: string;
   inputModalities?: ModelModality[];
   outputModalities?: ModelModality[];
@@ -77,6 +85,8 @@ export interface ChatRequestOptions {
   onYoutubeUrls?: (urls: string[]) => void;
   channelGroup?: ChannelGroup | ChannelGroup[];
   attachments?: ChatAttachment[];
+  reasoningEffort?: ReasoningEffort;
+  supportedParameters?: string[];
 }
 
 export const WEB_SEARCH_TOOL = {
@@ -515,6 +525,7 @@ async function fetchWithFallback(path: string, options: RequestInit) {
         }
         const err: any = new Error(formatApiError(errData, response.status));
         err.statusCode = response.status;
+        err.rawErrorData = errData;
         err.isRateLimit = isRateLimitError(errData, response.status);
         err.isGroupAccess = isGroupAccessError(errData, response.status);
         throw err;
@@ -620,6 +631,9 @@ export async function fetchModels(apiKey: string): Promise<Model[]> {
         const endpoints = Array.isArray(m.supported_endpoint_types)
           ? m.supported_endpoint_types.map(String)
           : undefined;
+        const supportedParameters = Array.isArray(m.supported_parameters)
+          ? m.supported_parameters.map(String)
+          : undefined;
         const rawCtx = m.context_length ?? m.max_context_length ?? m.context_window;
         const contextLength = rawCtx ? String(rawCtx) : undefined;
         const inputModalities = parseModalities(m.architecture?.input_modalities ?? m.input_modalities);
@@ -629,6 +643,7 @@ export async function fetchModels(apiKey: string): Promise<Model[]> {
           id: m.id,
           name: m.id,
           supportedEndpoints: endpoints,
+          ...(supportedParameters && supportedParameters.length > 0 ? { supportedParameters } : {}),
           modelType: inferModelMediaType(m.id, undefined, endpoints),
           contextLength,
           inputModalities,
@@ -829,6 +844,9 @@ export function mergeChannelModels(
         const mergedEndpoints = Array.from(
           new Set([...(existing.supportedEndpoints || []), ...(m.supportedEndpoints || [])])
         );
+        const mergedParams = Array.from(
+          new Set([...(existing.supportedParameters || []), ...(m.supportedParameters || [])])
+        );
         const mergedInputs = Array.from(
           new Set([...(existing.inputModalities || []), ...(m.inputModalities || [])])
         );
@@ -840,6 +858,7 @@ export function mergeChannelModels(
           ...existing,
           ...m,
           supportedEndpoints: mergedEndpoints.length > 0 ? mergedEndpoints : undefined,
+          supportedParameters: mergedParams.length > 0 ? mergedParams : undefined,
           inputModalities: mergedInputs.length > 0 ? mergedInputs : undefined,
           outputModalities: mergedOutputs.length > 0 ? mergedOutputs : undefined,
           contextLength: existing.contextLength || m.contextLength,
@@ -2427,6 +2446,21 @@ export async function streamChatResponse(
   throw lastGroupErr || new Error('Модель недоступна для налаштованих ключів API');
 }
 
+function stripInlineThinkBlocks(rawText: string): string {
+  if (!rawText) return '';
+  return rawText.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trimStart();
+}
+
+function getThinkingStatusLabel(effort?: ReasoningEffort, defaultActive?: boolean, configurable?: boolean): string | null {
+  if (effort && effort !== 'auto' && configurable) {
+    return `Розмірковує · ${REASONING_EFFORT_META[effort].shortLabel}`;
+  }
+  if (defaultActive) {
+    return 'Розмірковує...';
+  }
+  return null;
+}
+
 async function streamChatResponseWithKey(
   apiKey: string,
   modelId: string,
@@ -2444,6 +2478,20 @@ async function streamChatResponseWithKey(
   const executedYoutubeUrls: string[] = [];
   const activeTools = getEnabledTools(options);
 
+  const reasoningProfile = detectModelReasoningProfile({
+    modelId,
+    supportedParameters: options?.supportedParameters
+  });
+  let activeApiEffort: ApiReasoningEffortValue | undefined = resolveApiReasoningEffort(
+    reasoningProfile,
+    options?.reasoningEffort
+  );
+  const initialThinkingStatus = getThinkingStatusLabel(
+    options?.reasoningEffort,
+    reasoningProfile.defaultActive,
+    reasoningProfile.configurable
+  );
+
   const MAX_TOOL_ROUNDS = 5;
   const MAX_ROUND_RETRIES = 2;
   const baseUrl = BASE_URLS[0];
@@ -2452,24 +2500,34 @@ async function streamChatResponseWithKey(
   let lastError: any = null;
 
   try {
+    if (initialThinkingStatus) {
+      options?.onStatusChange?.(initialThinkingStatus);
+    }
+
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
       const enableToolsThisRound = activeTools.length > 0 && round < MAX_TOOL_ROUNDS;
 
-      const requestBody: Record<string, any> = {
-        model: modelId,
-        messages: roundMessages,
-        stream: true
-      };
-
-      if (enableToolsThisRound) {
-        requestBody.tools = activeTools;
-        requestBody.tool_choice = 'auto';
-      }
-
       let roundText = '';
       const toolCallsMap = new Map<number, OpenAIToolCall>();
+      let reasoningDowngradeCount = 0;
 
       for (let roundAttempt = 0; roundAttempt <= MAX_ROUND_RETRIES; roundAttempt++) {
+        // Build fresh body per attempt so reasoning_effort fallback retries strip or downgrade cleanly
+        const requestBody: Record<string, any> = {
+          model: modelId,
+          messages: roundMessages,
+          stream: true
+        };
+
+        if (activeApiEffort) {
+          requestBody.reasoning_effort = activeApiEffort;
+        }
+
+        if (enableToolsThisRound) {
+          requestBody.tools = activeTools;
+          requestBody.tool_choice = 'auto';
+        }
+
         // Gentle spacing between consecutive tool-calling rounds to respect strict per-second RPM limits
         const elapsedSinceLastCall = Date.now() - lastApiCallAt;
         if (lastApiCallAt > 0 && elapsedSinceLastCall < 900) {
@@ -2512,6 +2570,7 @@ async function streamChatResponseWithKey(
             const formattedMsg = formatApiError(errData, response.status);
             const err: any = new Error(formattedMsg);
             err.statusCode = response.status;
+            err.rawErrorData = errData;
             err.isRateLimit = isRateLimitError(errData, response.status);
             err.isGroupAccess = isGroupAccessError(errData, response.status);
             const retryAfterSec = Number(response.headers.get('retry-after'));
@@ -2531,11 +2590,74 @@ async function streamChatResponseWithKey(
           roundText = '';
           toolCallsMap.clear();
 
+          // Stateful filter for models/relays that emit <think>...</think> inline inside delta.content
+          let insideThinkBlock = false;
+          let tagCarry = '';
+          let capturedThinkContent = '';
+          let hasSentVisibleRoundChunk = false;
+
+          const emitVisibleDelta = (visibleText: string) => {
+            if (!visibleText) return;
+            const cleanText = !hasSentVisibleRoundChunk ? visibleText.replace(/^\s+/, '') : visibleText;
+            if (!cleanText) return;
+            hasSentVisibleRoundChunk = true;
+            options?.onStatusChange?.(null);
+            roundText += cleanText;
+            totalAccumulatedText += cleanText;
+            onChunk(cleanText, totalAccumulatedText);
+          };
+
+          const pushContentWithThinkFilter = (chunk: string) => {
+            let working = tagCarry + chunk;
+            tagCarry = '';
+
+            while (working.length > 0) {
+              if (insideThinkBlock) {
+                const closeIdx = working.toLowerCase().indexOf('</think>');
+                if (closeIdx !== -1) {
+                  capturedThinkContent += working.slice(0, closeIdx);
+                  insideThinkBlock = false;
+                  working = working.slice(closeIdx + 8);
+                  continue;
+                }
+                // Preserve potential partial '</think>' suffix at chunk boundary
+                const maybeTagIdx = working.lastIndexOf('<');
+                if (maybeTagIdx !== -1 && working.length - maybeTagIdx < 8) {
+                  capturedThinkContent += working.slice(0, maybeTagIdx);
+                  tagCarry = working.slice(maybeTagIdx);
+                } else {
+                  capturedThinkContent += working;
+                }
+                break;
+              } else {
+                const openIdx = working.toLowerCase().indexOf('<think>');
+                if (openIdx !== -1) {
+                  const before = working.slice(0, openIdx);
+                  if (before) emitVisibleDelta(before);
+                  insideThinkBlock = true;
+                  options?.onStatusChange?.(initialThinkingStatus || 'Розмірковує...');
+                  working = working.slice(openIdx + 7);
+                  continue;
+                }
+                const maybeTagIdx = working.lastIndexOf('<');
+                if (maybeTagIdx !== -1 && working.length - maybeTagIdx < 7) {
+                  const safePart = working.slice(0, maybeTagIdx);
+                  if (safePart) emitVisibleDelta(safePart);
+                  tagCarry = working.slice(maybeTagIdx);
+                } else {
+                  emitVisibleDelta(working);
+                }
+                break;
+              }
+            }
+          };
+
           const processSsePayload = (jsonStr: string) => {
             const parsed = JSON.parse(jsonStr);
             if (parsed.error) {
               const formatted = formatApiError(parsed.error);
               const sseErr: any = new Error(formatted);
+              sseErr.rawErrorData = parsed.error;
               sseErr.isRateLimit = isRateLimitError(parsed.error);
               sseErr.isGroupAccess = isGroupAccessError(parsed.error);
               throw sseErr;
@@ -2545,6 +2667,17 @@ async function streamChatResponseWithKey(
 
             const delta = choice.delta;
             const messageObj = choice.message;
+
+            // 0. Detect upstream reasoning token streaming (DeepSeek/OpenAI/Gemini/Qwen/Grok)
+            const hasReasoningTokens = Boolean(
+              (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) ||
+              (typeof delta?.reasoning === 'string' && delta.reasoning.length > 0) ||
+              (Array.isArray(delta?.reasoning_details) && delta.reasoning_details.length > 0) ||
+              (typeof messageObj?.reasoning_content === 'string' && messageObj.reasoning_content.length > 0)
+            );
+            if (hasReasoningTokens && !hasSentVisibleRoundChunk) {
+              options?.onStatusChange?.(initialThinkingStatus || 'Розмірковує...');
+            }
 
             // 1. Collect streamed text content
             let deltaContent = '';
@@ -2559,10 +2692,7 @@ async function streamChatResponseWithKey(
             }
 
             if (deltaContent) {
-              options?.onStatusChange?.(null);
-              roundText += deltaContent;
-              totalAccumulatedText += deltaContent;
-              onChunk(deltaContent, totalAccumulatedText);
+              pushContentWithThinkFilter(deltaContent);
             }
 
             // 2. Collect streamed delta.tool_calls
@@ -2616,6 +2746,14 @@ async function streamChatResponseWithKey(
             } catch {}
           }
 
+          // Flush any trailing partial tag fragment or unclosed <think> content so response is never lost
+          if (tagCarry && !insideThinkBlock) {
+            emitVisibleDelta(tagCarry);
+            tagCarry = '';
+          } else if (roundText.length === 0 && toolCallsMap.size === 0 && capturedThinkContent.trim().length > 0) {
+            emitVisibleDelta(capturedThinkContent.trim());
+          }
+
           // Round succeeded — break retry loop
           break;
         } catch (err: any) {
@@ -2635,6 +2773,25 @@ async function streamChatResponseWithKey(
             throw err;
           }
 
+          // Automatic fallback if upstream channel rejects reasoning_effort (400/422)
+          if (
+            activeApiEffort &&
+            roundText.length === 0 &&
+            reasoningDowngradeCount < 2 &&
+            isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode)
+          ) {
+            reasoningDowngradeCount += 1;
+            if (activeApiEffort === 'xhigh') {
+              activeApiEffort = 'high';
+              options?.onStatusChange?.('Розмірковує · Високий');
+            } else {
+              activeApiEffort = undefined;
+              options?.onStatusChange?.(reasoningProfile.defaultActive ? 'Розмірковує...' : null);
+            }
+            roundAttempt = Math.max(-1, roundAttempt - 1);
+            continue;
+          }
+
           const canRetryRound = roundAttempt < MAX_ROUND_RETRIES && roundText.length === 0;
           if (!canRetryRound) {
             throw err;
@@ -2652,7 +2809,7 @@ async function streamChatResponseWithKey(
           );
           console.warn(`Раунд ${round} спроба ${roundAttempt + 1} не вдалася (${err?.message}). Повтор через ${backoffMs}мс`);
           await sleepWithAbort(backoffMs, signal);
-          options?.onStatusChange?.(round > 0 ? 'Аналізую отримані дані...' : null);
+          options?.onStatusChange?.(round > 0 ? 'Аналізую отримані дані...' : initialThinkingStatus);
         }
       }
 
@@ -2868,32 +3025,68 @@ async function generateChatResponseWithKey(
   const executedCalculations: string[] = [];
   const executedYoutubeUrls: string[] = [];
   const activeTools = getEnabledTools(options);
+  const reasoningProfile = detectModelReasoningProfile({
+    modelId,
+    supportedParameters: options?.supportedParameters
+  });
+  let activeApiEffort: ApiReasoningEffortValue | undefined = resolveApiReasoningEffort(
+    reasoningProfile,
+    options?.reasoningEffort
+  );
+  const initialThinkingStatus = getThinkingStatusLabel(
+    options?.reasoningEffort,
+    reasoningProfile.defaultActive,
+    reasoningProfile.configurable
+  );
+  if (initialThinkingStatus) {
+    options?.onStatusChange?.(initialThinkingStatus);
+  }
   const MAX_TOOL_ROUNDS = 5;
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const enableTools = activeTools.length > 0 && round < MAX_TOOL_ROUNDS;
-    const bodyPayload: Record<string, any> = {
-      model: modelId,
-      messages: workingMessages,
-      stream: false
-    };
-    if (enableTools) {
-      bodyPayload.tools = activeTools;
-      bodyPayload.tool_choice = 'auto';
-    }
 
     if (round > 0) {
       await sleepWithAbort(900);
     }
 
-    const data = await fetchWithFallback('/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(bodyPayload)
-    });
+    let data: any = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const bodyPayload: Record<string, any> = {
+        model: modelId,
+        messages: workingMessages,
+        stream: false
+      };
+      if (activeApiEffort) {
+        bodyPayload.reasoning_effort = activeApiEffort;
+      }
+      if (enableTools) {
+        bodyPayload.tools = activeTools;
+        bodyPayload.tool_choice = 'auto';
+      }
+
+      try {
+        data = await fetchWithFallback('/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${apiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(bodyPayload)
+        });
+        break;
+      } catch (err: any) {
+        if (
+          activeApiEffort &&
+          attempt < 2 &&
+          isReasoningParamError(err?.rawErrorData || err?.message, err?.statusCode)
+        ) {
+          activeApiEffort = activeApiEffort === 'xhigh' ? 'high' : undefined;
+          continue;
+        }
+        throw err;
+      }
+    }
 
     const choice = data?.choices?.[0];
     const message = choice?.message;
@@ -3016,7 +3209,9 @@ async function generateChatResponseWithKey(
     options?.onStatusChange?.(null);
 
     if (choice) {
-      return message?.content || choice.text || "";
+      const rawText = message?.content || choice.text || "";
+      const cleanedText = stripInlineThinkBlocks(rawText);
+      return cleanedText || rawText;
     }
     throw new Error("Некоректна відповідь від API");
   }

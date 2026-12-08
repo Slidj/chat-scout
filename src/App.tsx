@@ -708,6 +708,7 @@ export default function App() {
           tier: m.tier,
           modelType: m.modelType || amMatch?.modelType,
           supportedEndpoints: amMatch?.supportedEndpoints,
+          supportedParameters: amMatch?.supportedParameters,
           channelGroup: m.channelGroup || amMatch?.channelGroup,
           channelGroups: amMatch?.channelGroups,
           shortPriceInfo: m.shortPriceInfo,
@@ -724,6 +725,7 @@ export default function App() {
         tier: 'common',
         modelType: am.modelType,
         supportedEndpoints: am.supportedEndpoints,
+        supportedParameters: am.supportedParameters,
         channelGroup: am.channelGroup,
         channelGroups: am.channelGroups,
       }));

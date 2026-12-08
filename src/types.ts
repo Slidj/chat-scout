@@ -4,6 +4,8 @@ export type ModelModality = 'text' | 'image' | 'file' | 'audio' | 'video';
 
 export type ChannelGroup = 'lower' | 'medium' | 'high';
 
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'max';
+
 export interface MediaAttachment {
   id: string;
   type: 'image' | 'video';

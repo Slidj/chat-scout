@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import {
   Copy, Check, Share2, Volume2, ThumbsUp, ThumbsDown, RotateCcw,
   AlertTriangle, Globe, FileText, Download, Maximize2, X, Film,
-  Image as ImageIcon, AlertCircle, BookOpen, Calculator, Youtube
+  Image as ImageIcon, AlertCircle, BookOpen, Calculator, Youtube, Brain
 } from 'lucide-react';
 import { Message } from '../lib/api';
 import { ChatAttachment, MediaAttachment } from '../types';
@@ -372,6 +372,9 @@ export const ChatMessage = memo(function ChatMessage({ message, onRetry, isLast,
 
   const hasMedia = Boolean(message.mediaItems && message.mediaItems.length > 0);
   const renderToolIcon = (status: string) => {
+    if (status.startsWith('Розмірковує')) {
+      return <Brain size={15} className="text-[#CC785C] animate-pulse shrink-0" />;
+    }
     if (status.startsWith('Аналізую YouTube')) {
       return <Youtube size={15} className="text-rose-400 animate-pulse shrink-0" />;
     }
