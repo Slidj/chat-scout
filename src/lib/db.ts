@@ -1,7 +1,7 @@
 import { 
   collection, getDocs, getDoc, doc, setDoc, deleteDoc, addDoc, 
   onSnapshot, query, orderBy, limit, increment, Unsubscribe, where,
-  writeBatch, getCountFromServer
+  writeBatch, getCountFromServer, runTransaction
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
 import { Provider, AiModel, Agent } from '../types';
@@ -212,52 +212,160 @@ export const getOrInitClientId = (): string => {
   return id;
 };
 
-export const trackUserSession = async (user?: any): Promise<boolean> => {
-  try {
-    const isTg = !!user?.id;
-    const userId = isTg ? String(user.id) : getOrInitClientId();
-    const userRef = doc(db, 'users', userId);
-    const now = new Date().toISOString();
+export interface UserSessionAccessResult {
+  allowed: boolean;
+  isNewUser: boolean;
+  limitReached: boolean;
+  limitMessage?: string;
+  maxNewUsers?: number;
+  acceptedNewUsers?: number;
+}
 
-    const payload: Partial<AppUser> = {
-      id: userId,
-      lastActive: now,
-      platform: (window as any)?.Telegram?.WebApp?.platform || (isTg ? 'telegram' : 'web')
-    };
+const KNOWN_REGISTERED_KEY_PREFIX = 'app_known_registered_uid_';
 
-    if (isTg) {
-      payload.telegramId = user.id;
-      if (user.first_name) payload.firstName = user.first_name;
-      if (user.last_name) payload.lastName = user.last_name;
-      if (user.username) payload.username = user.username;
-      if (user.photo_url) payload.photoUrl = user.photo_url;
-    } else {
-      payload.firstName = 'Web User';
-      payload.username = userId.slice(0, 8);
-    }
+function isTransactionContentionError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('aborted') ||
+    code.includes('failed-precondition') ||
+    msg.includes('aborted') ||
+    msg.includes('contention') ||
+    msg.includes('transaction')
+  );
+}
 
-    // Preserve existing isBlocked status if already blocked
-    await setDoc(userRef, {
-      firstSeen: now,
-      totalQueries: 0,
-      isBlocked: false,
-      ...payload
-    }, { merge: true });
+export const trackUserSession = async (
+  user?: any,
+  options?: { bypassNewUserLimit?: boolean }
+): Promise<UserSessionAccessResult> => {
+  const isTg = !!user?.id;
+  const userId = isTg ? String(user.id) : getOrInitClientId();
+  const userRef = doc(db, 'users', userId);
+  const controlRef = doc(db, 'settings', 'onboarding');
+  const bypassLimit = Boolean(options?.bypassNewUserLimit);
+  const now = new Date().toISOString();
 
-    // Also log user session event (capped at MAX_ACTIVITY_LOG_ENTRIES)
-    await writeCappedActivityEvent({
-      type: 'visit',
-      description: `Активна сесія: ${isTg ? (user.first_name || user.username || user.id) : 'Web відвідувач'}`,
-      user: isTg ? (user.first_name || `@${user.username}`) : 'Web User',
-      userId,
-      timestamp: now
-    });
+  const baseProfile: Partial<AppUser> = {
+    id: userId,
+    lastActive: now,
+    platform: (window as any)?.Telegram?.WebApp?.platform || (isTg ? 'telegram' : 'web')
+  };
 
-    return true;
-  } catch (err) {
-    console.warn('Could not track user session:', err);
-    return false;
+  if (isTg) {
+    baseProfile.telegramId = user.id;
+    if (user.first_name) baseProfile.firstName = user.first_name;
+    if (user.last_name) baseProfile.lastName = user.last_name;
+    if (user.username) baseProfile.username = user.username;
+    if (user.photo_url) baseProfile.photoUrl = user.photo_url;
+  } else {
+    baseProfile.firstName = 'Web User';
+    baseProfile.username = userId.slice(0, 8);
   }
+
+  const MAX_CONTENTION_ATTEMPTS = 5;
+  for (let attempt = 0; attempt < MAX_CONTENTION_ATTEMPTS; attempt++) {
+    try {
+      const result = await runTransaction(db, async (tx): Promise<UserSessionAccessResult> => {
+        const userSnap = await tx.get(userRef);
+
+        // Existing users in DB are NEVER affected by the new-user onboarding limit
+        if (userSnap.exists()) {
+          tx.set(userRef, sanitizeForFirestore(baseProfile), { merge: true });
+          return {
+            allowed: true,
+            isNewUser: false,
+            limitReached: false,
+          };
+        }
+
+        const controlSnap = await tx.get(controlRef);
+        const controlData = controlSnap.exists()
+          ? (controlSnap.data() as Partial<NewUserControlSettings>)
+          : {};
+        const maxNewUsers = Math.max(0, Math.floor(Number(controlData.maxNewUsers || 0) || 0));
+        const acceptedNewUsers = Math.max(0, Math.floor(Number(controlData.acceptedNewUsers || 0) || 0));
+        const customText = typeof controlData.limitText === 'string' ? controlData.limitText.trim() : '';
+        const limitMessage = customText || DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText;
+
+        if (!bypassLimit && maxNewUsers > 0 && acceptedNewUsers >= maxNewUsers) {
+          // Do NOT create users/{userId} doc so rejected users remain non-registered
+          return {
+            allowed: false,
+            isNewUser: true,
+            limitReached: true,
+            limitMessage,
+            maxNewUsers,
+            acceptedNewUsers,
+          };
+        }
+
+        tx.set(userRef, sanitizeForFirestore({
+          firstSeen: now,
+          totalQueries: 0,
+          isBlocked: false,
+          ...baseProfile
+        }));
+
+        let nextAccepted = acceptedNewUsers;
+        if (!bypassLimit && maxNewUsers > 0) {
+          nextAccepted = acceptedNewUsers + 1;
+          tx.set(controlRef, sanitizeForFirestore({
+            maxNewUsers,
+            acceptedNewUsers: nextAccepted,
+            limitText: controlData.limitText ?? DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText,
+          }), { merge: true });
+        }
+
+        return {
+          allowed: true,
+          isNewUser: true,
+          limitReached: false,
+          maxNewUsers,
+          acceptedNewUsers: nextAccepted,
+        };
+      });
+
+      if (!result.allowed) {
+        return result;
+      }
+
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(`${KNOWN_REGISTERED_KEY_PREFIX}${userId}`, '1');
+        } catch {}
+      }
+
+      // Log active session event only for admitted users
+      await writeCappedActivityEvent({
+        type: 'visit',
+        description: `Активна сесія: ${isTg ? (user.first_name || user.username || user.id) : 'Web відвідувач'}`,
+        user: isTg ? (user.first_name || `@${user.username}`) : 'Web User',
+        userId,
+        timestamp: now
+      }).catch(() => {});
+
+      return result;
+    } catch (err) {
+      if (isTransactionContentionError(err) && attempt < MAX_CONTENTION_ATTEMPTS - 1) {
+        const jitterMs = 80 + Math.floor(Math.random() * 160) * (attempt + 1);
+        await new Promise((r) => setTimeout(r, jitterMs));
+        continue;
+      }
+      console.warn('Could not track user session:', err);
+      return {
+        allowed: true,
+        isNewUser: false,
+        limitReached: false,
+      };
+    }
+  }
+
+  return {
+    allowed: true,
+    isNewUser: false,
+    limitReached: false,
+  };
 };
 
 export const deleteUser = async (userId: string) => {
@@ -1361,6 +1469,122 @@ export const subscribePreloaderSettings = (
     console.warn('Preloader settings subscription error:', err);
     callback(DEFAULT_PRELOADER_SETTINGS);
   });
+};
+
+// -------------------------------------------------------------
+// Dynamic New User Onboarding Access Control Settings
+// -------------------------------------------------------------
+export interface NewUserControlSettings {
+  maxNewUsers: number;
+  acceptedNewUsers: number;
+  limitText: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const DEFAULT_NEW_USER_CONTROL_SETTINGS: NewUserControlSettings = {
+  maxNewUsers: 0,
+  acceptedNewUsers: 0,
+  limitText: 'Наразі ми запускаємо сервіс поетапно і вільні місця для нових користувачів на цей етап уже зайняті. Спробуйте увійти трохи пізніше.'
+};
+
+function normalizeNewUserControlDoc(raw: any): NewUserControlSettings {
+  const maxNewUsers = Math.max(0, Math.floor(Number(raw?.maxNewUsers || 0) || 0));
+  const acceptedNewUsers = Math.max(0, Math.floor(Number(raw?.acceptedNewUsers || 0) || 0));
+  const limitText = typeof raw?.limitText === 'string'
+    ? raw.limitText
+    : DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText;
+  return {
+    maxNewUsers,
+    acceptedNewUsers,
+    limitText,
+    ...(raw?.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+    ...(raw?.updatedBy ? { updatedBy: raw.updatedBy } : {}),
+  };
+}
+
+export const getNewUserControlSettings = async (): Promise<NewUserControlSettings> => {
+  try {
+    const docSnap = await getDoc(doc(db, 'settings', 'onboarding'));
+    if (docSnap.exists()) {
+      return normalizeNewUserControlDoc(docSnap.data());
+    }
+    return DEFAULT_NEW_USER_CONTROL_SETTINGS;
+  } catch (e) {
+    console.warn('Error reading new user control settings:', e);
+    return DEFAULT_NEW_USER_CONTROL_SETTINGS;
+  }
+};
+
+export const subscribeNewUserControlSettings = (
+  callback: (settings: NewUserControlSettings) => void
+): Unsubscribe => {
+  const ref = doc(db, 'settings', 'onboarding');
+  return onSnapshot(ref, (docSnap) => {
+    if (docSnap.exists()) {
+      callback(normalizeNewUserControlDoc(docSnap.data()));
+    } else {
+      callback(DEFAULT_NEW_USER_CONTROL_SETTINGS);
+    }
+  }, (err) => {
+    console.warn('New user control settings subscription error:', err);
+    callback(DEFAULT_NEW_USER_CONTROL_SETTINGS);
+  });
+};
+
+export const updateNewUserControlSettings = async (
+  settings: {
+    maxNewUsers?: number;
+    limitText?: string;
+    resetCounter?: boolean;
+  },
+  adminName?: string
+): Promise<NewUserControlSettings> => {
+  const ref = doc(db, 'settings', 'onboarding');
+  const now = new Date().toISOString();
+
+  const updated = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const prev = snap.exists()
+      ? normalizeNewUserControlDoc(snap.data())
+      : DEFAULT_NEW_USER_CONTROL_SETTINGS;
+
+    const nextMax =
+      settings.maxNewUsers !== undefined
+        ? Math.max(0, Math.floor(Number(settings.maxNewUsers) || 0))
+        : prev.maxNewUsers;
+
+    let nextAccepted = prev.acceptedNewUsers;
+    if (nextMax === 0 || settings.resetCounter || (prev.maxNewUsers === 0 && nextMax > 0)) {
+      nextAccepted = 0;
+    }
+
+    const nextText =
+      settings.limitText !== undefined
+        ? settings.limitText.trim()
+        : prev.limitText;
+
+    const nextPayload: NewUserControlSettings = {
+      maxNewUsers: nextMax,
+      acceptedNewUsers: nextAccepted,
+      limitText: nextText,
+      updatedAt: now,
+      updatedBy: adminName || 'Admin',
+    };
+
+    tx.set(ref, sanitizeForFirestore(nextPayload), { merge: true });
+    return nextPayload;
+  });
+
+  await logActivityEvent({
+    type: 'admin_action',
+    description: updated.maxNewUsers > 0
+      ? `Оновлено контроль нових користувачів: ліміт ${updated.maxNewUsers} (пропущено: ${updated.acceptedNewUsers})`
+      : 'Контроль нових користувачів: обмеження знято (без ліміту)',
+    user: adminName || 'Admin'
+  }).catch(console.warn);
+
+  return updated;
 };
 
 // -------------------------------------------------------------

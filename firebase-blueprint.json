@@ -45,6 +45,16 @@
         "searchUrl": { "type": "string", "required": true },
         "isHidden": { "type": "boolean", "required": false }
       }
+    },
+    "NewUserControlSettings": {
+      "collection": "settings",
+      "fields": {
+        "maxNewUsers": { "type": "number", "required": true },
+        "acceptedNewUsers": { "type": "number", "required": true },
+        "limitText": { "type": "string", "required": true },
+        "updatedAt": { "type": "string", "required": false },
+        "updatedBy": { "type": "string", "required": false }
+      }
     }
   }
 }

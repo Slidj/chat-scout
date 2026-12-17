@@ -3,7 +3,7 @@ import {
   Menu, Settings, MessageSquare, ChevronLeft, Shield, Key, Search,
   Plus, Layers, Cpu, Sparkles, X, Filter, SlidersHorizontal,
   Wallet, Mail, Gift, CreditCard, Trash2, Bot, RefreshCw,
-  Home, ChevronRight, Image as ImageIcon, Film, EyeOff
+  Home, ChevronRight, Image as ImageIcon, Film, EyeOff, Clock
 } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -30,6 +30,7 @@ import {
   getProviders, getModels, trackUserSession, subscribeToCurrentUser, getOrInitClientId,
   TopupRequest, UserCoupon, subscribeUserCoupons, subscribeToTopups,
   subscribePreloaderSettings, getCachedPreloaderSettings, PreloaderSettings, DEFAULT_PRELOADER_SETTINGS,
+  subscribeNewUserControlSettings, DEFAULT_NEW_USER_CONTROL_SETTINGS,
   ChatSession, subscribeUserChats, deleteChatSession, subscribeToAgents
 } from './lib/db';
 import {
@@ -105,6 +106,11 @@ export default function App() {
   const [tgUser, setTgUser] = useState<any>(null);
   const [isUserBlocked, setIsUserBlocked] = useState(false);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
+  const [isNewUserLimitReached, setIsNewUserLimitReached] = useState(false);
+  const [newUserLimitMessage, setNewUserLimitMessage] = useState<string>('');
+  const [isCheckingAccess, setIsCheckingAccess] = useState(false);
+  const [accessRetryHint, setAccessRetryHint] = useState<string | null>(null);
+  const [slotsOpenNotice, setSlotsOpenNotice] = useState(false);
 
   const loadData = async (adminOverride?: boolean) => {
     setIsLoadingData(true);
@@ -130,8 +136,10 @@ export default function App() {
   };
 
   useEffect(() => {
-    let isUserAdmin = false;
+    let isMounted = true;
     const ADMIN_TELEGRAM_ID = 1365018137;
+    const isAdminQuery = window.location.search.includes('admin=true');
+    let telegramUser: any = null;
 
     // Initialize Telegram Mini App
     if (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) {
@@ -157,49 +165,39 @@ export default function App() {
         } catch (e) {}
       }
 
-      const telegramUser = window.Telegram.WebApp.initDataUnsafe?.user;
-      const currentUid = telegramUser?.id ? String(telegramUser.id) : getOrInitClientId();
-      
+      telegramUser = window.Telegram.WebApp.initDataUnsafe?.user || null;
       if (telegramUser) {
         setTgUser(telegramUser);
-        trackUserSession(telegramUser);
-        if (telegramUser.id === ADMIN_TELEGRAM_ID) {
-          isUserAdmin = true;
-        }
-      } else {
-        trackUserSession();
       }
-
-      // Live subscription to block status
-      subscribeToCurrentUser(currentUid, (u) => {
-        if (u?.isBlocked) {
-          setIsUserBlocked(true);
-          setBlockedReason(u.blockedReason || 'Обмеження доступу за рішенням адміністрації');
-          setIsChatOpen(false);
-        } else {
-          setIsUserBlocked(false);
-          setBlockedReason(null);
-        }
-      });
-    } else {
-      const currentUid = getOrInitClientId();
-      trackUserSession();
-      subscribeToCurrentUser(currentUid, (u) => {
-        if (u?.isBlocked) {
-          setIsUserBlocked(true);
-          setBlockedReason(u.blockedReason || 'Обмеження доступу за рішенням адміністрації');
-          setIsChatOpen(false);
-        } else {
-          setIsUserBlocked(false);
-          setBlockedReason(null);
-        }
-      });
     }
 
-    // Subscribe to current user's coupons and top-up requests
-    const activeUid = window.Telegram?.WebApp?.initDataUnsafe?.user?.id 
-      ? String(window.Telegram.WebApp.initDataUnsafe.user.id) 
-      : getOrInitClientId();
+    const isUserAdmin = telegramUser?.id === ADMIN_TELEGRAM_ID || isAdminQuery;
+    const activeUid = telegramUser?.id ? String(telegramUser.id) : getOrInitClientId();
+
+    // Atomic check: existing users pass always; new users race safely against Admin's limit
+    trackUserSession(telegramUser || undefined, { bypassNewUserLimit: isUserAdmin }).then((accessRes) => {
+      if (!isMounted) return;
+      if (!accessRes.allowed && accessRes.limitReached) {
+        setNewUserLimitMessage(accessRes.limitMessage || DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText);
+        setIsNewUserLimitReached(true);
+        setIsPreloaderActive(false);
+        setIsChatOpen(false);
+        setIsDrawerOpen(false);
+        setIsSettingsOpen(false);
+      }
+    });
+
+    // Live subscription to block status
+    const unsubCurrentUser = subscribeToCurrentUser(activeUid, (u) => {
+      if (u?.isBlocked) {
+        setIsUserBlocked(true);
+        setBlockedReason(u.blockedReason || 'Обмеження доступу за рішенням адміністрації');
+        setIsChatOpen(false);
+      } else {
+        setIsUserBlocked(false);
+        setBlockedReason(null);
+      }
+    });
 
     const unsubCoupons = subscribeUserCoupons(activeUid, (coupons) => {
       setUserCoupons(coupons);
@@ -224,14 +222,12 @@ export default function App() {
       setAgents(liveAgents);
     });
 
-    if (window.location.search.includes('admin=true')) {
-      isUserAdmin = true;
-    }
-
     setIsAdmin(isUserAdmin);
     loadData(isUserAdmin);
 
     return () => {
+      isMounted = false;
+      unsubCurrentUser();
       unsubCoupons();
       unsubTopups();
       unsubChats();
@@ -239,6 +235,21 @@ export default function App() {
       unsubAgents();
     };
   }, []);
+
+  // Keep limit modal message & slot availability synced in real time while shown
+  useEffect(() => {
+    if (!isNewUserLimitReached) return;
+    const unsub = subscribeNewUserControlSettings((settings) => {
+      const nextMsg = settings.limitText?.trim() || DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText;
+      setNewUserLimitMessage(nextMsg);
+      const hasOpenSlot = settings.maxNewUsers <= 0 || settings.acceptedNewUsers < settings.maxNewUsers;
+      setSlotsOpenNotice(hasOpenSlot);
+      if (hasOpenSlot) {
+        setAccessRetryHint(null);
+      }
+    });
+    return () => unsub();
+  }, [isNewUserLimitReached]);
 
   // Ensure hidden models/agents never remain active for non-admin users
   useEffect(() => {
@@ -459,8 +470,33 @@ export default function App() {
     setSelectedModelDetails(model);
   };
 
+  const isAccessRestricted = isUserBlocked || isNewUserLimitReached;
+
+  const handleRetryNewUserAccess = async () => {
+    if (isCheckingAccess) return;
+    setIsCheckingAccess(true);
+    setAccessRetryHint(null);
+    try {
+      const telegramUser = window.Telegram?.WebApp?.initDataUnsafe?.user || tgUser || undefined;
+      const res = await trackUserSession(telegramUser, { bypassNewUserLimit: isAdmin });
+      if (res.allowed) {
+        setIsNewUserLimitReached(false);
+        setSlotsOpenNotice(false);
+        setAccessRetryHint(null);
+      } else {
+        setNewUserLimitMessage(res.limitMessage || DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText);
+        setSlotsOpenNotice(false);
+        setAccessRetryHint('Вільних місць на цей етап поки немає. Спробуйте трохи пізніше.');
+      }
+    } catch {
+      setAccessRetryHint('Не вдалося перевірити статус. Спробуйте ще раз.');
+    } finally {
+      setIsCheckingAccess(false);
+    }
+  };
+
   const activateModelForChat = (apiModelId: string) => {
-    if (isUserBlocked) return;
+    if (isAccessRestricted) return;
     if (!getEffectivePrimaryApiKey(apiKey)) {
       alert("Будь ласка, введіть ваш персональний API ключ у налаштуваннях для використання чату.");
       setIsSettingsOpen(true);
@@ -474,7 +510,7 @@ export default function App() {
   };
 
   const activateAgentForChat = (agent: Agent) => {
-    if (isUserBlocked) return;
+    if (isAccessRestricted) return;
     if (!getEffectivePrimaryApiKey(apiKey)) {
       alert("Будь ласка, введіть ваш персональний API ключ у налаштуваннях для початку чату з агентом.");
       setIsSettingsOpen(true);
@@ -487,7 +523,7 @@ export default function App() {
   };
 
   const handleStartNewChat = () => {
-    if (isUserBlocked) return;
+    if (isAccessRestricted) return;
     if (!getEffectivePrimaryApiKey(apiKey)) {
       setIsSettingsOpen(true);
       return;
@@ -504,7 +540,7 @@ export default function App() {
   };
 
   const handleSelectChatFromDrawer = (chat: ChatSession) => {
-    if (isUserBlocked) return;
+    if (isAccessRestricted) return;
     if (!getEffectivePrimaryApiKey(apiKey)) {
       setIsSettingsOpen(true);
       return;
@@ -736,7 +772,7 @@ export default function App() {
     <div className="min-h-screen bg-[#171614] text-[#ECE8E1] font-sans pb-28 selection:bg-[#CC785C]/30 selection:text-white">
       
       {/* App Preloader (Video/GIF for 1st visit / new video, Harmonic Wave for repeat visits) */}
-      {isPreloaderActive && (
+      {isPreloaderActive && !isAccessRestricted && (
         <AppPreloader
           settings={preloaderSettings}
           onFinished={() => setIsPreloaderActive(false)}
@@ -1575,6 +1611,73 @@ export default function App() {
           onApiModelsUpdated={setApiModels}
           currentUser={tgUser}
         />
+      )}
+
+      {/* New User Onboarding Limit Modal */}
+      {isNewUserLimitReached && !isUserBlocked && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fadeIn">
+          <div className="bg-[#242320] text-[#ECE8E1] p-6 sm:p-8 rounded-3xl w-full max-w-md shadow-2xl border border-[#3E3934] text-center space-y-5">
+            <div className="w-16 h-16 rounded-3xl bg-[#34261E] text-[#CC785C] border border-[#5A3A2B] flex items-center justify-center mx-auto shadow-md">
+              <Clock size={30} />
+            </div>
+
+            <div className="space-y-1.5">
+              <h3 className="text-xl font-bold text-[#FAF8F5] tracking-tight">
+                Доступ тимчасово обмежено
+              </h3>
+              <p className="text-xs text-[#8E8B83]">
+                Поетапний запуск для нових користувачів
+              </p>
+            </div>
+
+            <div className="p-4 bg-[#1B1A17] border border-[#33312D] rounded-2xl text-sm text-[#DDD8CE] leading-relaxed whitespace-pre-line text-left">
+              {newUserLimitMessage || DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText}
+            </div>
+
+            {slotsOpenNotice && (
+              <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-950/40 border border-emerald-800/50 text-xs text-emerald-300 font-medium">
+                З&apos;явилися вільні місця — натисніть кнопку нижче, щоб увійти.
+              </div>
+            )}
+
+            {accessRetryHint && !slotsOpenNotice && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#2B2520] border border-[#443830] text-xs text-amber-300">
+                {accessRetryHint}
+              </div>
+            )}
+
+            <div className="pt-1 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={handleRetryNewUserAccess}
+                disabled={isCheckingAccess}
+                className="w-full py-3 bg-[#CC785C] hover:bg-[#D97757] text-white rounded-2xl text-xs sm:text-sm font-semibold transition-all shadow-md active:scale-95 disabled:opacity-60 flex items-center justify-center gap-2"
+              >
+                <RefreshCw size={15} className={isCheckingAccess ? 'animate-spin' : ''} />
+                <span>
+                  {isCheckingAccess
+                    ? 'Перевірка доступу...'
+                    : slotsOpenNotice
+                      ? 'Увійти зараз'
+                      : 'Перевірити доступ знову'}
+                </span>
+              </button>
+
+              <a
+                href="https://t.me/slidj71"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 bg-[#1B1A17] hover:bg-[#2B2A27] text-[#8E8B83] hover:text-[#ECE8E1] rounded-2xl text-xs font-medium border border-[#363430] transition-colors flex items-center justify-center"
+              >
+                Зв&apos;язатися з адміністратором
+              </a>
+            </div>
+
+            <p className="text-[11px] text-[#76736C] leading-relaxed">
+              На користувачів, які вже користувалися сервісом раніше, це обмеження не впливає.
+            </p>
+          </div>
+        </div>
       )}
 
       {/* Blocked User Polite Notice Modal */}

@@ -8,6 +8,7 @@ import {
   TopupRequest, subscribeToTopups, updateTopupStatus, sendCouponToUser,
   subscribePaymentSettings, updatePaymentSettings, PaymentSettings, DEFAULT_PAYMENT_SETTINGS,
   subscribePreloaderSettings, updatePreloaderSettings, PreloaderSettings, DEFAULT_PRELOADER_SETTINGS,
+  subscribeNewUserControlSettings, updateNewUserControlSettings, NewUserControlSettings, DEFAULT_NEW_USER_CONTROL_SETTINGS,
   subscribeToAgents, saveAgent, updateAgent, deleteAgent, DEFAULT_AGENT_SEARCH_URL,
   MAX_ACTIVITY_LOG_ENTRIES
 } from '../lib/db';
@@ -40,7 +41,8 @@ import {
   UserCheck, ArrowUpRight, Copy, Ban, Unlock, ChevronLeft,
   ChevronsLeft, ChevronsRight, Info, CreditCard, Gift, Send,
   ExternalLink, FileText, Image as ImageIcon, CheckCircle, XCircle,
-  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator, Youtube, Brain
+  Film, Play, Waves, Sliders, Volume2, MonitorPlay, Bot, Mic, BookOpen, Calculator, Youtube, Brain,
+  UserPlus, RotateCcw
 } from 'lucide-react';
 import { resolveColorToHex, COLOR_PRESETS, ColorPreset, resizeImageFile, getTierClasses } from '../lib/utils';
 
@@ -112,6 +114,14 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
   const [isResolvingMedia, setIsResolvingMedia] = useState(false);
   const [mediaResolveFeedback, setMediaResolveFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const isPreloaderDirtyRef = useRef(false);
+
+  // New User Onboarding Control Settings State
+  const [newUserControl, setNewUserControl] = useState<NewUserControlSettings>(DEFAULT_NEW_USER_CONTROL_SETTINGS);
+  const [maxNewUsersInput, setMaxNewUsersInput] = useState<string>('');
+  const [limitTextInput, setLimitTextInput] = useState<string>(DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText);
+  const [isSavingOnboarding, setIsSavingOnboarding] = useState(false);
+  const [onboardingSaveFeedback, setOnboardingSaveFeedback] = useState<string | null>(null);
+  const isOnboardingDirtyRef = useRef(false);
 
   // Drill-down Modal State (Clickable Cards & Stats)
   const [drillModal, setDrillModal] = useState<DrillDownModal>(null);
@@ -231,6 +241,14 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
       }
     });
 
+    const unsubOnboarding = subscribeNewUserControlSettings((settings) => {
+      setNewUserControl(settings);
+      if (!isOnboardingDirtyRef.current) {
+        setMaxNewUsersInput(settings.maxNewUsers > 0 ? String(settings.maxNewUsers) : '');
+        setLimitTextInput(settings.limitText || DEFAULT_NEW_USER_CONTROL_SETTINGS.limitText);
+      }
+    });
+
     const clockInterval = window.setInterval(() => {
       setLiveNow(Date.now());
     }, 30000);
@@ -244,6 +262,7 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
       unsubAgents();
       unsubPayment();
       unsubPreloader();
+      unsubOnboarding();
     };
   }, []);
 
@@ -363,6 +382,58 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
       await toggleBlockUser(u.id, willBlock, reason);
     } catch (err: any) {
       alert('Помилка зміни статусу блокування: ' + err.message);
+    }
+  };
+
+  // Save & Reset handlers for New User Onboarding Control
+  const handleSaveNewUserControl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawMax = maxNewUsersInput.trim();
+    const parsedMax = rawMax === '' ? 0 : Math.max(0, Math.floor(Number(rawMax) || 0));
+
+    setIsSavingOnboarding(true);
+    setOnboardingSaveFeedback(null);
+    try {
+      const updated = await updateNewUserControlSettings(
+        {
+          maxNewUsers: parsedMax,
+          limitText: limitTextInput,
+        },
+        currentUser?.first_name || currentUser?.username || 'Admin'
+      );
+      isOnboardingDirtyRef.current = false;
+      setNewUserControl(updated);
+      setMaxNewUsersInput(updated.maxNewUsers > 0 ? String(updated.maxNewUsers) : '');
+      setLimitTextInput(updated.limitText);
+      setOnboardingSaveFeedback(
+        updated.maxNewUsers > 0
+          ? `Збережено: ліміт ${updated.maxNewUsers} нових користувачів`
+          : 'Збережено: обмеження знято, вхід відкрито для всіх'
+      );
+      setTimeout(() => setOnboardingSaveFeedback(null), 4000);
+    } catch (err: any) {
+      alert('Помилка збереження контролю входу: ' + (err?.message || 'Спробуйте ще раз'));
+    } finally {
+      setIsSavingOnboarding(false);
+    }
+  };
+
+  const handleResetNewUserCounter = async () => {
+    if (isSavingOnboarding) return;
+    setIsSavingOnboarding(true);
+    setOnboardingSaveFeedback(null);
+    try {
+      const updated = await updateNewUserControlSettings(
+        { resetCounter: true },
+        currentUser?.first_name || currentUser?.username || 'Admin'
+      );
+      setNewUserControl(updated);
+      setOnboardingSaveFeedback('Лічильник скинуто до 0 — можна приймати нову групу');
+      setTimeout(() => setOnboardingSaveFeedback(null), 4000);
+    } catch (err: any) {
+      alert('Помилка скидання лічильника: ' + (err?.message || 'Спробуйте ще раз'));
+    } finally {
+      setIsSavingOnboarding(false);
     }
   };
 
@@ -861,7 +932,7 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
     { id: 'agents' as AdminTab, label: 'Керування агентами', icon: Bot, badge: agents.length, desc: 'Промпти, моделі, пошук і читач' },
     { id: 'topups' as AdminTab, label: 'Поповнення & Купони', icon: CreditCard, badge: pendingTopupsCount > 0 ? pendingTopupsCount : null, desc: 'Перевірка чеків, видача купонів' },
     { id: 'preloader' as AdminTab, label: 'Прелоадер & Заставка', icon: Film, badge: null, desc: 'Pinterest відео, GIF, хвиля' },
-    { id: 'users' as AdminTab, label: 'Користувачі', icon: Users, badge: users.length, desc: 'Акаунти, блокування, сторінки' },
+    { id: 'users' as AdminTab, label: 'Користувачі', icon: Users, badge: users.length, desc: 'Контроль нових, акаунти, блокування' },
     { id: 'providers' as AdminTab, label: 'Постачальники', icon: Building2, badge: providers.length, desc: 'Бренди, кольори, лого' },
     { id: 'models' as AdminTab, label: 'ШІ Моделі', icon: Cpu, badge: models.length, desc: 'Каталог, API, RPG тарифи' },
     { id: 'api-keys' as AdminTab, label: 'API Ключі & Сервер', icon: Key, badge: null, desc: '3 канали (lower, medium, high)' },
@@ -2401,6 +2472,158 @@ export function AdminPanel({ onClose, apiModels = [], currentUser, onApiModelsUp
                   </button>
                 </div>
               </div>
+
+              {/* New User Onboarding Access Control Card */}
+              <form
+                onSubmit={handleSaveNewUserControl}
+                className="bg-[#242320] p-5 rounded-3xl border border-[#363430] space-y-4 shadow-xs"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2.5 rounded-2xl bg-[#2E2420] border border-[#4E362B] text-[#CC785C] shrink-0">
+                      <UserPlus size={20} />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-[#ECE8E1]">
+                        Контроль входу нових користувачів
+                      </h3>
+                      <p className="text-xs text-[#8E8B83] mt-0.5 leading-relaxed">
+                        Поетапний запуск: пропускає лише задану кількість нових користувачів. На вже зареєстрованих у базі користувачів обмеження не діє.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Status Badge */}
+                  {newUserControl.maxNewUsers <= 0 ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-950/50 text-emerald-300 border border-emerald-800/50 self-start sm:self-center shrink-0">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                      Без обмежень
+                    </span>
+                  ) : newUserControl.acceptedNewUsers >= newUserControl.maxNewUsers ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-950/60 text-amber-300 border border-amber-700/60 self-start sm:self-center shrink-0 tabular-nums">
+                      <span className="w-2 h-2 rounded-full bg-amber-400" />
+                      Ліміт заповнено: {newUserControl.acceptedNewUsers} / {newUserControl.maxNewUsers}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#2E2420] text-[#E59275] border border-[#CC785C]/45 self-start sm:self-center shrink-0 tabular-nums">
+                      <span className="w-2 h-2 rounded-full bg-[#CC785C] animate-pulse" />
+                      Пропущено: {newUserControl.acceptedNewUsers} / {newUserControl.maxNewUsers}
+                    </span>
+                  )}
+                </div>
+
+                {/* Live Progress Bar when Limit is Active */}
+                {newUserControl.maxNewUsers > 0 && (
+                  <div className="bg-[#1B1A17] border border-[#32302B] rounded-2xl p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="text-[#C5C2BA] tabular-nums">
+                        Увійшло нових у цій хвилі:{' '}
+                        <strong className="text-[#FAF8F5]">{newUserControl.acceptedNewUsers}</strong> із{' '}
+                        <strong className="text-[#FAF8F5]">{newUserControl.maxNewUsers}</strong>
+                        <span className="text-[#8E8B83] ml-2">
+                          (залишилось місць: {Math.max(0, newUserControl.maxNewUsers - newUserControl.acceptedNewUsers)})
+                        </span>
+                      </div>
+
+                      {newUserControl.acceptedNewUsers > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleResetNewUserCounter}
+                          disabled={isSavingOnboarding}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-[#262522] hover:bg-[#32302B] text-[#ECE8E1] border border-[#3A3834] transition-colors disabled:opacity-50"
+                        >
+                          <RotateCcw size={12} className="text-[#CC785C]" />
+                          <span>Скинути лічильник (0)</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="w-full h-2 rounded-full bg-[#2A2925] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          newUserControl.acceptedNewUsers >= newUserControl.maxNewUsers
+                            ? 'bg-amber-400'
+                            : 'bg-[#CC785C]'
+                        }`}
+                        style={{
+                          width: `${Math.min(100, Math.round((newUserControl.acceptedNewUsers / Math.max(1, newUserControl.maxNewUsers)) * 100))}%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* Field 1: Max New Users Number */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-[#C8C3B8]">
+                      Кількість нових користувачів
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      value={maxNewUsersInput}
+                      onChange={(e) => {
+                        isOnboardingDirtyRef.current = true;
+                        setMaxNewUsersInput(e.target.value);
+                      }}
+                      placeholder="Напр.: 5 (0 або порожньо = всі)"
+                      className="w-full px-3.5 py-2.5 bg-[#1B1A17] border border-[#35332F] rounded-2xl text-sm text-[#ECE8E1] placeholder-[#6E6B64] focus:outline-none focus:border-[#CC785C] tabular-nums"
+                    />
+                    <p className="text-[11px] text-[#7A7770] leading-snug">
+                      Залиште поле порожнім або введіть <strong className="text-[#A09D95]">0</strong>, щоб дозволити вхід усім без обмежень.
+                    </p>
+                  </div>
+
+                  {/* Field 2: Custom Message for Users Over Limit */}
+                  <div className="md:col-span-2 space-y-1.5">
+                    <label className="block text-xs font-semibold text-[#C8C3B8]">
+                      Текст для користувачів, які не потрапили в ліміт
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={limitTextInput}
+                      onChange={(e) => {
+                        isOnboardingDirtyRef.current = true;
+                        setLimitTextInput(e.target.value);
+                      }}
+                      placeholder="Напишіть текст, який побачать інші нові користувачі у модальному вікні..."
+                      className="w-full px-3.5 py-2.5 bg-[#1B1A17] border border-[#35332F] rounded-2xl text-xs sm:text-sm text-[#ECE8E1] placeholder-[#6E6B64] focus:outline-none focus:border-[#CC785C] resize-y leading-relaxed"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="text-xs min-h-[20px]">
+                    {onboardingSaveFeedback && (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                        <CheckCircle2 size={14} />
+                        <span>{onboardingSaveFeedback}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingOnboarding}
+                    className="px-5 py-2.5 rounded-2xl bg-[#CC785C] hover:bg-[#D97757] text-white text-xs sm:text-sm font-semibold shadow-sm transition-all active:scale-95 disabled:opacity-60 flex items-center gap-2 ml-auto"
+                  >
+                    {isSavingOnboarding ? (
+                      <>
+                        <RefreshCw size={15} className="animate-spin" />
+                        <span>Збереження...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check size={15} />
+                        <span>Зберегти</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
 
               {/* Search Bar */}
               <div className="relative">
